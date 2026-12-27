@@ -1,0 +1,30 @@
+# Deploy from repository root on your Aliyun 2C2G server:
+#   cp server/deploy/.env.example server/deploy/.env
+#   cp server/deploy/turnserver.conf.example server/deploy/turnserver.conf
+#   # Edit both files with your secrets / domain / public IP
+#   docker compose -f server/deploy/docker-compose.yml up -d --build
+
+services:
+  rmsend-server:
+    build:
+      context: ../..
+      dockerfile: server/Dockerfile
+    container_name: rmsend-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    # Bind only to loopback; terminate TLS (wss://) with Nginx or Caddy.
+    ports:
+      - "127.0.0.1:3000:3000"
+    mem_limit: 256m
+    cpus: 1.0
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: rmsend-coturn
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    mem_limit: 256m
+    cpus: 1.0

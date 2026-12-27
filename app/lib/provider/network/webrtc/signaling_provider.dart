@@ -158,6 +158,7 @@ class _SetupSignalingConnection extends AsyncGlobalAction {
             await ref.redux(provider).dispatchAsync(AcceptOfferAction());
             break;
           case WsServerMessage_Answer():
+          case WsServerMessage_RelayText():
           case WsServerMessage_Error():
         }
       }

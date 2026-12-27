@@ -541,7 +541,7 @@ extension WsServerMessagePatterns on WsServerMessage {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( WsServerMessage_Hello value)?  hello,TResult Function( WsServerMessage_Join value)?  join,TResult Function( WsServerMessage_Update value)?  update,TResult Function( WsServerMessage_Left value)?  left,TResult Function( WsServerMessage_Offer value)?  offer,TResult Function( WsServerMessage_Answer value)?  answer,TResult Function( WsServerMessage_Error value)?  error,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( WsServerMessage_Hello value)?  hello,TResult Function( WsServerMessage_Join value)?  join,TResult Function( WsServerMessage_Update value)?  update,TResult Function( WsServerMessage_Left value)?  left,TResult Function( WsServerMessage_Offer value)?  offer,TResult Function( WsServerMessage_Answer value)?  answer,TResult Function( WsServerMessage_RelayText value)?  relayText,TResult Function( WsServerMessage_Error value)?  error,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
@@ -550,7 +550,8 @@ return join(_that);case WsServerMessage_Update() when update != null:
 return update(_that);case WsServerMessage_Left() when left != null:
 return left(_that);case WsServerMessage_Offer() when offer != null:
 return offer(_that);case WsServerMessage_Answer() when answer != null:
-return answer(_that);case WsServerMessage_Error() when error != null:
+return answer(_that);case WsServerMessage_RelayText() when relayText != null:
+return relayText(_that);case WsServerMessage_Error() when error != null:
 return error(_that);case _:
   return orElse();
 
@@ -569,7 +570,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( WsServerMessage_Hello value)  hello,required TResult Function( WsServerMessage_Join value)  join,required TResult Function( WsServerMessage_Update value)  update,required TResult Function( WsServerMessage_Left value)  left,required TResult Function( WsServerMessage_Offer value)  offer,required TResult Function( WsServerMessage_Answer value)  answer,required TResult Function( WsServerMessage_Error value)  error,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( WsServerMessage_Hello value)  hello,required TResult Function( WsServerMessage_Join value)  join,required TResult Function( WsServerMessage_Update value)  update,required TResult Function( WsServerMessage_Left value)  left,required TResult Function( WsServerMessage_Offer value)  offer,required TResult Function( WsServerMessage_Answer value)  answer,required TResult Function( WsServerMessage_RelayText value)  relayText,required TResult Function( WsServerMessage_Error value)  error,}){
 final _that = this;
 switch (_that) {
 case WsServerMessage_Hello():
@@ -578,7 +579,8 @@ return join(_that);case WsServerMessage_Update():
 return update(_that);case WsServerMessage_Left():
 return left(_that);case WsServerMessage_Offer():
 return offer(_that);case WsServerMessage_Answer():
-return answer(_that);case WsServerMessage_Error():
+return answer(_that);case WsServerMessage_RelayText():
+return relayText(_that);case WsServerMessage_Error():
 return error(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
@@ -593,7 +595,7 @@ return error(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( WsServerMessage_Hello value)?  hello,TResult? Function( WsServerMessage_Join value)?  join,TResult? Function( WsServerMessage_Update value)?  update,TResult? Function( WsServerMessage_Left value)?  left,TResult? Function( WsServerMessage_Offer value)?  offer,TResult? Function( WsServerMessage_Answer value)?  answer,TResult? Function( WsServerMessage_Error value)?  error,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( WsServerMessage_Hello value)?  hello,TResult? Function( WsServerMessage_Join value)?  join,TResult? Function( WsServerMessage_Update value)?  update,TResult? Function( WsServerMessage_Left value)?  left,TResult? Function( WsServerMessage_Offer value)?  offer,TResult? Function( WsServerMessage_Answer value)?  answer,TResult? Function( WsServerMessage_RelayText value)?  relayText,TResult? Function( WsServerMessage_Error value)?  error,}){
 final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
@@ -602,7 +604,8 @@ return join(_that);case WsServerMessage_Update() when update != null:
 return update(_that);case WsServerMessage_Left() when left != null:
 return left(_that);case WsServerMessage_Offer() when offer != null:
 return offer(_that);case WsServerMessage_Answer() when answer != null:
-return answer(_that);case WsServerMessage_Error() when error != null:
+return answer(_that);case WsServerMessage_RelayText() when relayText != null:
+return relayText(_that);case WsServerMessage_Error() when error != null:
 return error(_that);case _:
   return null;
 
@@ -620,7 +623,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult Function( ClientInfo peer)?  join,TResult Function( ClientInfo peer)?  update,TResult Function( UuidValue peerId)?  left,TResult Function( WsServerSdpMessage field0)?  offer,TResult Function( WsServerSdpMessage field0)?  answer,TResult Function( int code)?  error,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult Function( ClientInfo peer)?  join,TResult Function( ClientInfo peer)?  update,TResult Function( UuidValue peerId)?  left,TResult Function( WsServerSdpMessage field0)?  offer,TResult Function( WsServerSdpMessage field0)?  answer,TResult Function( WsServerRelayTextMessage field0)?  relayText,TResult Function( int code)?  error,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
 return hello(_that.client,_that.peers);case WsServerMessage_Join() when join != null:
@@ -628,7 +631,8 @@ return join(_that.peer);case WsServerMessage_Update() when update != null:
 return update(_that.peer);case WsServerMessage_Left() when left != null:
 return left(_that.peerId);case WsServerMessage_Offer() when offer != null:
 return offer(_that.field0);case WsServerMessage_Answer() when answer != null:
-return answer(_that.field0);case WsServerMessage_Error() when error != null:
+return answer(_that.field0);case WsServerMessage_RelayText() when relayText != null:
+return relayText(_that.field0);case WsServerMessage_Error() when error != null:
 return error(_that.code);case _:
   return orElse();
 
@@ -647,7 +651,7 @@ return error(_that.code);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ClientInfo client,  List<ClientInfo> peers)  hello,required TResult Function( ClientInfo peer)  join,required TResult Function( ClientInfo peer)  update,required TResult Function( UuidValue peerId)  left,required TResult Function( WsServerSdpMessage field0)  offer,required TResult Function( WsServerSdpMessage field0)  answer,required TResult Function( int code)  error,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ClientInfo client,  List<ClientInfo> peers)  hello,required TResult Function( ClientInfo peer)  join,required TResult Function( ClientInfo peer)  update,required TResult Function( UuidValue peerId)  left,required TResult Function( WsServerSdpMessage field0)  offer,required TResult Function( WsServerSdpMessage field0)  answer,required TResult Function( WsServerRelayTextMessage field0)  relayText,required TResult Function( int code)  error,}) {final _that = this;
 switch (_that) {
 case WsServerMessage_Hello():
 return hello(_that.client,_that.peers);case WsServerMessage_Join():
@@ -655,7 +659,8 @@ return join(_that.peer);case WsServerMessage_Update():
 return update(_that.peer);case WsServerMessage_Left():
 return left(_that.peerId);case WsServerMessage_Offer():
 return offer(_that.field0);case WsServerMessage_Answer():
-return answer(_that.field0);case WsServerMessage_Error():
+return answer(_that.field0);case WsServerMessage_RelayText():
+return relayText(_that.field0);case WsServerMessage_Error():
 return error(_that.code);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -670,7 +675,7 @@ return error(_that.code);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult? Function( ClientInfo peer)?  join,TResult? Function( ClientInfo peer)?  update,TResult? Function( UuidValue peerId)?  left,TResult? Function( WsServerSdpMessage field0)?  offer,TResult? Function( WsServerSdpMessage field0)?  answer,TResult? Function( int code)?  error,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult? Function( ClientInfo peer)?  join,TResult? Function( ClientInfo peer)?  update,TResult? Function( UuidValue peerId)?  left,TResult? Function( WsServerSdpMessage field0)?  offer,TResult? Function( WsServerSdpMessage field0)?  answer,TResult? Function( WsServerRelayTextMessage field0)?  relayText,TResult? Function( int code)?  error,}) {final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
 return hello(_that.client,_that.peers);case WsServerMessage_Join() when join != null:
@@ -678,7 +683,8 @@ return join(_that.peer);case WsServerMessage_Update() when update != null:
 return update(_that.peer);case WsServerMessage_Left() when left != null:
 return left(_that.peerId);case WsServerMessage_Offer() when offer != null:
 return offer(_that.field0);case WsServerMessage_Answer() when answer != null:
-return answer(_that.field0);case WsServerMessage_Error() when error != null:
+return answer(_that.field0);case WsServerMessage_RelayText() when relayText != null:
+return relayText(_that.field0);case WsServerMessage_Error() when error != null:
 return error(_that.code);case _:
   return null;
 
@@ -1085,6 +1091,72 @@ class _$WsServerMessage_AnswerCopyWithImpl<$Res>
   return _then(WsServerMessage_Answer(
 null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
 as WsServerSdpMessage,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class WsServerMessage_RelayText extends WsServerMessage {
+  const WsServerMessage_RelayText(this.field0): super._();
+  
+
+ final  WsServerRelayTextMessage field0;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WsServerMessage_RelayTextCopyWith<WsServerMessage_RelayText> get copyWith => _$WsServerMessage_RelayTextCopyWithImpl<WsServerMessage_RelayText>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is WsServerMessage_RelayText&&(identical(other.field0, field0) || other.field0 == field0));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,field0);
+
+@override
+String toString() {
+  return 'WsServerMessage.relayText(field0: $field0)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WsServerMessage_RelayTextCopyWith<$Res> implements $WsServerMessageCopyWith<$Res> {
+  factory $WsServerMessage_RelayTextCopyWith(WsServerMessage_RelayText value, $Res Function(WsServerMessage_RelayText) _then) = _$WsServerMessage_RelayTextCopyWithImpl;
+@useResult
+$Res call({
+ WsServerRelayTextMessage field0
+});
+
+
+
+
+}
+/// @nodoc
+class _$WsServerMessage_RelayTextCopyWithImpl<$Res>
+    implements $WsServerMessage_RelayTextCopyWith<$Res> {
+  _$WsServerMessage_RelayTextCopyWithImpl(this._self, this._then);
+
+  final WsServerMessage_RelayText _self;
+  final $Res Function(WsServerMessage_RelayText) _then;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+  return _then(WsServerMessage_RelayText(
+null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as WsServerRelayTextMessage,
   ));
 }
 

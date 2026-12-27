@@ -3583,9 +3583,24 @@ const _: fn() = || {
         crate::api::webrtc::WsServerMessage::Answer(field0) => {
             let _: crate::api::webrtc::WsServerSdpMessage = field0;
         }
+        crate::api::webrtc::WsServerMessage::RelayText(field0) => {
+            let _: crate::api::webrtc::WsServerRelayTextMessage = field0;
+        }
         crate::api::webrtc::WsServerMessage::Error { code } => {
             let _: u16 = code;
         }
+    }
+    {
+        let WsServerRelayTextMessage =
+            None::<crate::api::webrtc::WsServerRelayTextMessage>.unwrap();
+        let _: uuid::Uuid = WsServerRelayTextMessage.message_id;
+        let _: crate::api::webrtc::ClientInfo = WsServerRelayTextMessage.sender;
+        let _: crate::api::webrtc::ChannelMessageKind = WsServerRelayTextMessage.kind;
+        let _: bool = WsServerRelayTextMessage.encrypted;
+        let _: String = WsServerRelayTextMessage.nonce;
+        let _: String = WsServerRelayTextMessage.payload;
+        let _: u64 = WsServerRelayTextMessage.created_at;
+        let _: bool = WsServerRelayTextMessage.offline;
     }
     {
         let WsServerSdpMessage = None::<crate::api::webrtc::WsServerSdpMessage>.unwrap();
@@ -4052,6 +4067,18 @@ impl SseDecode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         deserializer.cursor.read_u8().unwrap() != 0
+    }
+}
+
+impl SseDecode for crate::api::webrtc::ChannelMessageKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::webrtc::ChannelMessageKind::Text,
+            1 => crate::api::webrtc::ChannelMessageKind::Clipboard,
+            _ => unreachable!("Invalid variant for ChannelMessageKind: {}", inner),
+        };
     }
 }
 
@@ -5272,6 +5299,11 @@ impl SseDecode for crate::api::webrtc::WsServerMessage {
                 return crate::api::webrtc::WsServerMessage::Answer(var_field0);
             }
             6 => {
+                let mut var_field0 =
+                    <crate::api::webrtc::WsServerRelayTextMessage>::sse_decode(deserializer);
+                return crate::api::webrtc::WsServerMessage::RelayText(var_field0);
+            }
+            7 => {
                 let mut var_code = <u16>::sse_decode(deserializer);
                 return crate::api::webrtc::WsServerMessage::Error { code: var_code };
             }
@@ -5279,6 +5311,30 @@ impl SseDecode for crate::api::webrtc::WsServerMessage {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseDecode for crate::api::webrtc::WsServerRelayTextMessage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_messageId = <uuid::Uuid>::sse_decode(deserializer);
+        let mut var_sender = <crate::api::webrtc::ClientInfo>::sse_decode(deserializer);
+        let mut var_kind = <crate::api::webrtc::ChannelMessageKind>::sse_decode(deserializer);
+        let mut var_encrypted = <bool>::sse_decode(deserializer);
+        let mut var_nonce = <String>::sse_decode(deserializer);
+        let mut var_payload = <String>::sse_decode(deserializer);
+        let mut var_createdAt = <u64>::sse_decode(deserializer);
+        let mut var_offline = <bool>::sse_decode(deserializer);
+        return crate::api::webrtc::WsServerRelayTextMessage {
+            message_id: var_messageId,
+            sender: var_sender,
+            kind: var_kind,
+            encrypted: var_encrypted,
+            nonce: var_nonce,
+            payload: var_payload,
+            created_at: var_createdAt,
+            offline: var_offline,
+        };
     }
 }
 
@@ -5752,6 +5808,27 @@ impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<RsHttpServer>> for RsHttpServe
     }
 }
 
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::ChannelMessageKind> {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self.0 {
+            crate::api::webrtc::ChannelMessageKind::Text => 0.into_dart(),
+            crate::api::webrtc::ChannelMessageKind::Clipboard => 1.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for FrbWrapper<crate::api::webrtc::ChannelMessageKind>
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<crate::api::webrtc::ChannelMessageKind>>
+    for crate::api::webrtc::ChannelMessageKind
+{
+    fn into_into_dart(self) -> FrbWrapper<crate::api::webrtc::ChannelMessageKind> {
+        self.into()
+    }
+}
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::ClientInfo> {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -6823,8 +6900,11 @@ impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::WsServerMe
             crate::api::webrtc::WsServerMessage::Answer(field0) => {
                 [5.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::webrtc::WsServerMessage::RelayText(field0) => {
+                [6.into_dart(), field0.into_into_dart().into_dart()].into_dart()
+            }
             crate::api::webrtc::WsServerMessage::Error { code } => {
-                [6.into_dart(), code.into_into_dart().into_dart()].into_dart()
+                [7.into_dart(), code.into_into_dart().into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -6840,6 +6920,33 @@ impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<crate::api::webrtc::WsServerMe
     for crate::api::webrtc::WsServerMessage
 {
     fn into_into_dart(self) -> FrbWrapper<crate::api::webrtc::WsServerMessage> {
+        self.into()
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::WsServerRelayTextMessage> {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.0.message_id.into_into_dart().into_dart(),
+            self.0.sender.into_into_dart().into_dart(),
+            self.0.kind.into_into_dart().into_dart(),
+            self.0.encrypted.into_into_dart().into_dart(),
+            self.0.nonce.into_into_dart().into_dart(),
+            self.0.payload.into_into_dart().into_dart(),
+            self.0.created_at.into_into_dart().into_dart(),
+            self.0.offline.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for FrbWrapper<crate::api::webrtc::WsServerRelayTextMessage>
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<crate::api::webrtc::WsServerRelayTextMessage>>
+    for crate::api::webrtc::WsServerRelayTextMessage
+{
+    fn into_into_dart(self) -> FrbWrapper<crate::api::webrtc::WsServerRelayTextMessage> {
         self.into()
     }
 }
@@ -7232,6 +7339,22 @@ impl SseEncode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         serializer.cursor.write_u8(self as _).unwrap();
+    }
+}
+
+impl SseEncode for crate::api::webrtc::ChannelMessageKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::webrtc::ChannelMessageKind::Text => 0,
+                crate::api::webrtc::ChannelMessageKind::Clipboard => 1,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 
@@ -8207,14 +8330,32 @@ impl SseEncode for crate::api::webrtc::WsServerMessage {
                 <i32>::sse_encode(5, serializer);
                 <crate::api::webrtc::WsServerSdpMessage>::sse_encode(field0, serializer);
             }
-            crate::api::webrtc::WsServerMessage::Error { code } => {
+            crate::api::webrtc::WsServerMessage::RelayText(field0) => {
                 <i32>::sse_encode(6, serializer);
+                <crate::api::webrtc::WsServerRelayTextMessage>::sse_encode(field0, serializer);
+            }
+            crate::api::webrtc::WsServerMessage::Error { code } => {
+                <i32>::sse_encode(7, serializer);
                 <u16>::sse_encode(code, serializer);
             }
             _ => {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseEncode for crate::api::webrtc::WsServerRelayTextMessage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <uuid::Uuid>::sse_encode(self.message_id, serializer);
+        <crate::api::webrtc::ClientInfo>::sse_encode(self.sender, serializer);
+        <crate::api::webrtc::ChannelMessageKind>::sse_encode(self.kind, serializer);
+        <bool>::sse_encode(self.encrypted, serializer);
+        <String>::sse_encode(self.nonce, serializer);
+        <String>::sse_encode(self.payload, serializer);
+        <u64>::sse_encode(self.created_at, serializer);
+        <bool>::sse_encode(self.offline, serializer);
     }
 }
 

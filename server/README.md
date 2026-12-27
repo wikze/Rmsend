@@ -1,35 +1,72 @@
-# LocalSend Signaling Server
+# Rmsend Signaling & Relay Server
 
-A signaling server for LocalSend. Using Rust and WebSockets.
+A lightweight Rust (Axum + WebSocket) signaling and encrypted short-message relay server for Rmsend / LocalSend.
+
+## Endpoints
+
+| Path      | Method | Description |
+|-----------|--------|-------------|
+| `/health` | `GET`  | Returns `200 OK` (`ok`) for health checks. |
+| `/v1/ws`  | `GET`  | WebSocket upgrade endpoint supporting both legacy IP-grouped discovery and password-protected named channels. |
+
+### `/v1/ws` Query Parameters
+
+| Param | Required | Description |
+|-------|----------|-------------|
+| `d`   | Yes      | Base64url-encoded JSON `ClientInfoWithoutId` (`alias`, `version`, `deviceModel`, `deviceType`, `token`). |
+| `c`   | No       | Channel ID matching `[A-Za-z0-9_-]{1,64}`. When omitted, falls back to legacy IP-grouped discovery rooms. |
+| `a`   | No       | Derived channel auth token (`ChannelKeys::auth_token` via PBKDF2 + HKDF). Hashed with SHA-256 on the server and compared in constant time. The E2E encryption key never leaves clients. |
+| `k`   | No       | Server access token (required only when `SERVER_ACCESS_TOKEN` is set; may also be passed as `Authorization: Bearer <token>`). |
 
 ## Configuration
 
 Environment variables:
 
-| Variable                       | Default   | Description                                                            |
-|--------------------------------|-----------|------------------------------------------------------------------------|
-| `SERVER_IP`                    | `0.0.0.0` | Address to bind to.                                                    |
-| `SERVER_PORT`                  | `3000`    | Port to bind to.                                                       |
-| `TRUSTED_PROXIES`              | loopback  | Reverse proxies whose `X-Forwarded-For` header is believed, see below. |
-| `MAX_CONNECTIONS_PER_IP`       | `10`      | Concurrent connections per client address (IPv6: per /64).             |
-| `MAX_REQUESTS_PER_IP_PER_HOUR` | `1000`    | Requests per client address per hour.                                  |
+| Variable                           | Default     | Description |
+|------------------------------------|-------------|-------------|
+| `SERVER_IP`                        | `0.0.0.0`   | Address to bind to. |
+| `SERVER_PORT`                      | `3000`      | Port to bind to. |
+| `TRUSTED_PROXIES`                  | loopback    | Reverse proxies whose `X-Forwarded-For` header is trusted. |
+| `MAX_CONNECTIONS_PER_IP`           | `10`        | Max concurrent connections in a legacy IP room. |
+| `MAX_PEERS_PER_CHANNEL`            | `20`        | Max concurrent peers in a named channel. |
+| `MAX_CHANNELS`                     | `1000`      | Max active named channels held in memory. |
+| `MAX_REQUESTS_PER_IP_PER_HOUR`     | `1000`      | WebSocket messages/connections per IP group per hour. |
+| `MAX_TEXT_PAYLOAD_BYTES`           | `65536`     | Max byte length of a relayed `RELAY_TEXT` payload (returns error code `413` if exceeded). |
+| `MAX_OFFLINE_MESSAGES_PER_CHANNEL` | `30`        | Max in-memory offline encrypted messages kept per channel. |
+| `OFFLINE_MESSAGE_TTL_SECS`         | `86400`     | Expiry duration for queued offline messages (seconds). |
+| `CHANNEL_IDLE_TTL_SECS`            | `86400`     | Idle retention for empty channels (preserves password hash and offline queue). |
+| `REQUIRE_CHANNEL_PASSWORD`         | `false`     | Require non-empty `a` auth token for all named channels (`401` otherwise). |
+| `SERVER_ACCESS_TOKEN`              | *(empty)*   | Optional server-wide access key (`403` on missing/wrong token). |
 
-## Running behind a reverse proxy
+## Deploying on Aliyun 2C2G (Docker Compose + coturn)
 
-Clients are grouped into rooms by their IP address, so the server needs the real client address.
-Behind a reverse proxy, every connection comes from the proxy, and the client address is only available in the `X-Forwarded-For` header.
+Templates live in `server/deploy/`:
 
-That header can be set by anyone, so it is only read when the connection comes from a trusted proxy.
-The client address is the rightmost entry that is not a trusted proxy, so the proxy must append the address it received the request from (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) or overwrite the header with it.
-
-By default, only loopback (`127.0.0.1`, `::1`) is trusted. This covers a proxy on the same host; set `SERVER_IP=127.0.0.1` there as well, so that the server cannot be reached around the proxy.
-
-A proxy in another container or on another host connects from a different address and must be listed in `TRUSTED_PROXIES` (comma-separated IPs or CIDR ranges, replaces the default):
-
+```bash
+cp server/deploy/.env.example server/deploy/.env
+cp server/deploy/turnserver.conf.example server/deploy/turnserver.conf
+# Edit .env and turnserver.conf (set public IP, TURN credentials, realm, etc.)
+docker compose -f server/deploy/docker-compose.yml up -d --build
 ```
-TRUSTED_PROXIES=127.0.0.1,::1,172.18.0.5
+
+### Firewall / Security Group Rules
+
+- **TCP `443`** (or `80` for ACME): Nginx / Caddy terminating TLS and reverse-proxying `/v1/ws` to `http://127.0.0.1:3000` (with WebSocket upgrade headers and `X-Forwarded-For`).
+- **TCP/UDP `3478`**: coturn STUN/TURN listener.
+- **UDP `49152-49352`**: coturn relay media port range.
+
+Do **not** expose port `3000` directly to the public internet.
+
+## Nginx Reverse Proxy Snippet
+
+```nginx
+location /v1/ws {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 360s;
+}
 ```
-
-Otherwise, all clients share the proxy's address and end up in a single room.
-
-Set `TRUSTED_PROXIES=` (empty) to trust nobody. Do this if something on the same host forwards raw TCP connections to the server (e.g. an SSH tunnel): such clients arrive from loopback with a header they control.

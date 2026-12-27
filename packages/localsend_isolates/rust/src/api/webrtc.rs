@@ -5,8 +5,8 @@ use localsend::crypto::token::SigningTokenKey;
 use localsend::model::discovery::DeviceType;
 use localsend::model::transfer::FileDto;
 pub use localsend::webrtc::signaling::{
-    ClientInfo, ClientInfoWithoutId, ManagedSignalingConnection, SignalingConnection,
-    WsServerMessage, WsServerSdpMessage,
+    ChannelMessageKind, ClientInfo, ClientInfoWithoutId, ManagedSignalingConnection,
+    SignalingConnection, WsServerMessage, WsServerRelayTextMessage, WsServerSdpMessage,
 };
 pub use localsend::webrtc::webrtc::{
     PinConfig, RTCFile, RTCFileError, RTCSendFileResponse, RTCStatus,
@@ -455,9 +455,28 @@ pub enum _WsServerMessage {
     },
     Offer(WsServerSdpMessage),
     Answer(WsServerSdpMessage),
+    RelayText(WsServerRelayTextMessage),
     Error {
         code: u16,
     },
+}
+
+#[frb(mirror(ChannelMessageKind))]
+pub enum _ChannelMessageKind {
+    Text,
+    Clipboard,
+}
+
+#[frb(mirror(WsServerRelayTextMessage))]
+pub struct _WsServerRelayTextMessage {
+    pub message_id: Uuid,
+    pub sender: ClientInfo,
+    pub kind: ChannelMessageKind,
+    pub encrypted: bool,
+    pub nonce: String,
+    pub payload: String,
+    pub created_at: u64,
+    pub offline: bool,
 }
 
 #[frb(mirror(ClientInfo))]

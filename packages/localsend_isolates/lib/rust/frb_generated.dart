@@ -2763,9 +2763,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  WsServerRelayTextMessage dco_decode_box_autoadd_ws_server_relay_text_message(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ws_server_relay_text_message(raw);
+  }
+
+  @protected
   WsServerSdpMessage dco_decode_box_autoadd_ws_server_sdp_message(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_ws_server_sdp_message(raw);
+  }
+
+  @protected
+  ChannelMessageKind dco_decode_channel_message_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ChannelMessageKind.values[raw as int];
   }
 
   @protected
@@ -3642,12 +3654,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           dco_decode_box_autoadd_ws_server_sdp_message(raw[1]),
         );
       case 6:
+        return WsServerMessage_RelayText(
+          dco_decode_box_autoadd_ws_server_relay_text_message(raw[1]),
+        );
+      case 7:
         return WsServerMessage_Error(
           code: dco_decode_u_16(raw[1]),
         );
       default:
         throw Exception('unreachable');
     }
+  }
+
+  @protected
+  WsServerRelayTextMessage dco_decode_ws_server_relay_text_message(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8) throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return WsServerRelayTextMessage(
+      messageId: dco_decode_Uuid(arr[0]),
+      sender: dco_decode_client_info(arr[1]),
+      kind: dco_decode_channel_message_kind(arr[2]),
+      encrypted: dco_decode_bool(arr[3]),
+      nonce: dco_decode_String(arr[4]),
+      payload: dco_decode_String(arr[5]),
+      createdAt: dco_decode_u_64(arr[6]),
+      offline: dco_decode_bool(arr[7]),
+    );
   }
 
   @protected
@@ -4144,9 +4177,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  WsServerRelayTextMessage sse_decode_box_autoadd_ws_server_relay_text_message(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ws_server_relay_text_message(deserializer));
+  }
+
+  @protected
   WsServerSdpMessage sse_decode_box_autoadd_ws_server_sdp_message(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_ws_server_sdp_message(deserializer));
+  }
+
+  @protected
+  ChannelMessageKind sse_decode_channel_message_kind(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return ChannelMessageKind.values[inner];
   }
 
   @protected
@@ -5099,11 +5145,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_field0 = sse_decode_box_autoadd_ws_server_sdp_message(deserializer);
         return WsServerMessage_Answer(var_field0);
       case 6:
+        var var_field0 = sse_decode_box_autoadd_ws_server_relay_text_message(deserializer);
+        return WsServerMessage_RelayText(var_field0);
+      case 7:
         var var_code = sse_decode_u_16(deserializer);
         return WsServerMessage_Error(code: var_code);
       default:
         throw UnimplementedError('');
     }
+  }
+
+  @protected
+  WsServerRelayTextMessage sse_decode_ws_server_relay_text_message(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_messageId = sse_decode_Uuid(deserializer);
+    var var_sender = sse_decode_client_info(deserializer);
+    var var_kind = sse_decode_channel_message_kind(deserializer);
+    var var_encrypted = sse_decode_bool(deserializer);
+    var var_nonce = sse_decode_String(deserializer);
+    var var_payload = sse_decode_String(deserializer);
+    var var_createdAt = sse_decode_u_64(deserializer);
+    var var_offline = sse_decode_bool(deserializer);
+    return WsServerRelayTextMessage(
+      messageId: var_messageId,
+      sender: var_sender,
+      kind: var_kind,
+      encrypted: var_encrypted,
+      nonce: var_nonce,
+      payload: var_payload,
+      createdAt: var_createdAt,
+      offline: var_offline,
+    );
   }
 
   @protected
@@ -5724,9 +5796,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_ws_server_relay_text_message(WsServerRelayTextMessage self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ws_server_relay_text_message(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_ws_server_sdp_message(WsServerSdpMessage self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_ws_server_sdp_message(self, serializer);
+  }
+
+  @protected
+  void sse_encode_channel_message_kind(ChannelMessageKind self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected
@@ -6510,10 +6594,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case WsServerMessage_Answer(field0: final field0):
         sse_encode_i_32(5, serializer);
         sse_encode_box_autoadd_ws_server_sdp_message(field0, serializer);
-      case WsServerMessage_Error(code: final code):
+      case WsServerMessage_RelayText(field0: final field0):
         sse_encode_i_32(6, serializer);
+        sse_encode_box_autoadd_ws_server_relay_text_message(field0, serializer);
+      case WsServerMessage_Error(code: final code):
+        sse_encode_i_32(7, serializer);
         sse_encode_u_16(code, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_ws_server_relay_text_message(WsServerRelayTextMessage self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_Uuid(self.messageId, serializer);
+    sse_encode_client_info(self.sender, serializer);
+    sse_encode_channel_message_kind(self.kind, serializer);
+    sse_encode_bool(self.encrypted, serializer);
+    sse_encode_String(self.nonce, serializer);
+    sse_encode_String(self.payload, serializer);
+    sse_encode_u_64(self.createdAt, serializer);
+    sse_encode_bool(self.offline, serializer);
   }
 
   @protected

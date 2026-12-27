@@ -86,6 +86,11 @@ abstract class RtcSendController implements RustOpaqueInterface {
   Future<void> sendPin({required String pin});
 }
 
+enum ChannelMessageKind {
+  text,
+  clipboard,
+}
+
 class ClientInfo {
   final UuidValue id;
   final String alias;
@@ -288,9 +293,59 @@ sealed class WsServerMessage with _$WsServerMessage {
   const factory WsServerMessage.answer(
     WsServerSdpMessage field0,
   ) = WsServerMessage_Answer;
+  const factory WsServerMessage.relayText(
+    WsServerRelayTextMessage field0,
+  ) = WsServerMessage_RelayText;
   const factory WsServerMessage.error({
     required int code,
   }) = WsServerMessage_Error;
+}
+
+class WsServerRelayTextMessage {
+  final UuidValue messageId;
+  final ClientInfo sender;
+  final ChannelMessageKind kind;
+  final bool encrypted;
+  final String nonce;
+  final String payload;
+  final BigInt createdAt;
+  final bool offline;
+
+  const WsServerRelayTextMessage({
+    required this.messageId,
+    required this.sender,
+    required this.kind,
+    required this.encrypted,
+    required this.nonce,
+    required this.payload,
+    required this.createdAt,
+    required this.offline,
+  });
+
+  @override
+  int get hashCode =>
+      messageId.hashCode ^
+      sender.hashCode ^
+      kind.hashCode ^
+      encrypted.hashCode ^
+      nonce.hashCode ^
+      payload.hashCode ^
+      createdAt.hashCode ^
+      offline.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WsServerRelayTextMessage &&
+          runtimeType == other.runtimeType &&
+          messageId == other.messageId &&
+          sender == other.sender &&
+          kind == other.kind &&
+          encrypted == other.encrypted &&
+          nonce == other.nonce &&
+          payload == other.payload &&
+          createdAt == other.createdAt &&
+          offline == other.offline;
 }
 
 class WsServerSdpMessage {

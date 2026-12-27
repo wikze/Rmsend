@@ -298,7 +298,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WebParams dco_decode_box_autoadd_web_params(dynamic raw);
 
   @protected
+  WsServerRelayTextMessage dco_decode_box_autoadd_ws_server_relay_text_message(dynamic raw);
+
+  @protected
   WsServerSdpMessage dco_decode_box_autoadd_ws_server_sdp_message(dynamic raw);
+
+  @protected
+  ChannelMessageKind dco_decode_channel_message_kind(dynamic raw);
 
   @protected
   ClientInfo dco_decode_client_info(dynamic raw);
@@ -531,6 +537,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WsServerMessage dco_decode_ws_server_message(dynamic raw);
+
+  @protected
+  WsServerRelayTextMessage dco_decode_ws_server_relay_text_message(dynamic raw);
 
   @protected
   WsServerSdpMessage dco_decode_ws_server_sdp_message(dynamic raw);
@@ -786,7 +795,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WebParams sse_decode_box_autoadd_web_params(SseDeserializer deserializer);
 
   @protected
+  WsServerRelayTextMessage sse_decode_box_autoadd_ws_server_relay_text_message(SseDeserializer deserializer);
+
+  @protected
   WsServerSdpMessage sse_decode_box_autoadd_ws_server_sdp_message(SseDeserializer deserializer);
+
+  @protected
+  ChannelMessageKind sse_decode_channel_message_kind(SseDeserializer deserializer);
 
   @protected
   ClientInfo sse_decode_client_info(SseDeserializer deserializer);
@@ -1021,6 +1036,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WsServerMessage sse_decode_ws_server_message(SseDeserializer deserializer);
+
+  @protected
+  WsServerRelayTextMessage sse_decode_ws_server_relay_text_message(SseDeserializer deserializer);
 
   @protected
   WsServerSdpMessage sse_decode_ws_server_sdp_message(SseDeserializer deserializer);
@@ -1321,7 +1339,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_web_params(WebParams self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ws_server_relay_text_message(WsServerRelayTextMessage self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_ws_server_sdp_message(WsServerSdpMessage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_channel_message_kind(ChannelMessageKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_client_info(ClientInfo self, SseSerializer serializer);
@@ -1557,6 +1581,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ws_server_message(WsServerMessage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ws_server_relay_text_message(WsServerRelayTextMessage self, SseSerializer serializer);
 
   @protected
   void sse_encode_ws_server_sdp_message(WsServerSdpMessage self, SseSerializer serializer);
