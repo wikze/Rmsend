@@ -200,6 +200,13 @@ void main() {
     expect(find.text('关于与更新'), findsOneWidget);
     expect(find.text('全部展开'), findsOneWidget);
 
+    await tester.tap(find.text('外观与通用'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('浅色'), findsOneWidget);
+    expect(find.text('深色'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
     await tester.tap(find.text('剪贴板同步'));
     await tester.pumpAndSettle();
 
