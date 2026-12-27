@@ -23,6 +23,8 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
   _GuideTab _tab = _GuideTab.manual;
   _ProxyMode _proxyMode = _ProxyMode.cloudflareTunnel;
   _DeployMode _deployMode = _DeployMode.dockerCompose;
+  bool _includeCoturn = true;
+  bool _strictAuth = true;
   final _domainController = TextEditingController();
   final _ipController = TextEditingController();
 
@@ -54,44 +56,98 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
     final domain = _effectiveDomain;
     final ip = _effectiveIp;
     final proxyDesc = _proxyMode == _ProxyMode.cloudflareTunnel
-        ? 'Cloudflare Tunnel（免备案，推荐国内云服务器）：将 `https://$domain` 反向代理到 `http://127.0.0.1:3000`；注意 Cloudflare Tunnel 不代理 UDP，因此 coturn STUN/TURN 必须直连公网 IP `$ip:3478`。'
-        : 'Nginx / Caddy（适用于有备案或海外服务器）：配置 `$domain` 的 HTTPS/WSS 证书并反向代理 WebSocket（带 `Upgrade`、`Connection` 头）到 `http://127.0.0.1:3000`。';
+        ? 'Cloudflare Tunnel（免备案，推荐国内云服务器）：在 Zero Trust 中将 `https://$domain` 反向代理到 `http://127.0.0.1:<信令端口>`。'
+              '客户端已内置 25 秒心跳适配 Tunnel 100 秒超时；${_includeCoturn ? '注意 Cloudflare Tunnel 不代理 UDP，因此 coturn STUN/TURN 必须直连公网 IP `$ip:3478`。' : '未启用 coturn 时无需放行 UDP 中继端口。'}'
+        : 'Nginx / Caddy（适用于有备案或海外服务器）：配置 `$domain` 的 HTTPS/WSS 证书并反向代理 WebSocket 到 `http://127.0.0.1:<信令端口>`，'
+              '必须包含 `proxy_http_version 1.1`、`Upgrade`、`Connection "upgrade"`、`X-Forwarded-For`、`proxy_read_timeout 360s`，'
+              '并原样透传 `Authorization` 与 `X-Channel-Auth` 请求头。';
+
     final deployDesc = _deployMode == _DeployMode.dockerCompose
-        ? '使用仓库 `server/deploy/docker-compose.yml`、`.env.example` 与 `turnserver.conf.example` 完成容器化部署（含内存限制与健康检查）。'
-        : '在服务器上编译或部署 `rmsend-server` 二进制到 `/opt/rmsend/`，配置 systemd 服务（`MemoryMax=256M`，监听 `127.0.0.1:3000`），并安装配置系统 `coturn` 服务。';
+        ? '使用仓库 `server/deploy/docker-compose.yml`、`.env.example`${_includeCoturn ? ' 与 `turnserver.conf.example`' : ''} 完成容器化部署：'
+              '默认直接拉取预构建镜像 `ghcr.io/wikze/rmsend-server:latest`（避免 1C1G 小内存服务器本地编译 Rust 导致 OOM）；'
+              '仅当服务器为 ARM64/非 amd64 架构或拉取失败时，再取消 `build:` 注释从源码构建。'
+              '${_includeCoturn ? '' : '（本次不部署 coturn，请只启动 `rmsend-server` 服务。）'}'
+        : '优先从 `https://github.com/wikze/Rmsend/releases/latest` 下载预编译二进制 `rmsend-server-linux-x64` 与 `SHA256SUMS.txt`，'
+              '校验 SHA-256 通过后再放入 `/opt/rmsend/rmsend-server` 并配置 `systemd` 服务（`MemoryMax=256M`、`Restart=always`、`EnvironmentFile=/opt/rmsend/.env`）。'
+              '${_includeCoturn ? '同时安装并配置系统 `coturn` 服务。' : '本次无需安装 `coturn`。'}';
+
+    final authSection = _strictAuth
+        ? '- `REQUIRE_CHANNEL_PASSWORD=true`（强制所有命名频道设置密码）\n'
+              '- `SERVER_ACCESS_TOKEN=<用 openssl rand -hex 16 生成 32 位随机令牌>`（防止陌生人占用你的信令服务）\n'
+              '- 备注：新版客户端通过 `X-Channel-Auth` / `Authorization: Bearer` 请求头传鉴权令牌（不暴露在 URL 日志中），服务端仍兼容旧参数'
+        : '- `REQUIRE_CHANNEL_PASSWORD=false`（允许朋友自由建无密码频道，如不需要请告知我改为 true）\n'
+              '- `SERVER_ACCESS_TOKEN=`（留空；如需限制建房权限可改为随机 32 位令牌）';
+
+    final coturnSection = _includeCoturn
+        ? '''
+安装并配置 `coturn`（P2P 打洞失败时兜底中继）
+- `listening-port=3478`、`min-port=49152`、`max-port=49352`
+- 若云服务器是 NAT 内网网卡架构（常见于阿里云/腾讯云/AWS），请设为 `external-ip=$ip/<服务器内网IP>`；否则设为 `external-ip=$ip`
+- `lt-cred-mech`、`realm=turn.$domain`
+- 用户名设为 `rmsend`，用 `openssl rand -base64 18` 生成高强度随机密码
+- 添加完整防 SSRF 的 `denied-peer-ip` 规则（禁止转发到 `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`::1`、`fc00::/7`、`fe80::/10`）'''
+        : '''
+跳过 `coturn` 部署
+- 本次仅部署轻量信令与端到端加密聊天服务，客户端将使用公共 STUN（如 `stun:stun.miwifi.com:3478`）尝试 P2P 直连，无需开放 UDP 3478 与 49152-49352。''';
+
+    final firewallCheck = _includeCoturn
+        ? 'TCP/UDP `3478` 与 UDP `49152-49352`${_proxyMode == _ProxyMode.nginxTls ? '，以及直连反代所需的 TCP `443`' : ''}'
+        : (_proxyMode == _ProxyMode.nginxTls ? 'TCP `443`（无需开放 3000、3478、49152-49352）' : '无需额外放行入方向端口（Cloudflare Tunnel 为出站连接）');
+
+    final coturnVerify = _includeCoturn
+        ? '4. 确认 `3478` TCP/UDP 已在监听（`ss -tulnp | grep 3478`），并提醒我在云厂商安全组/防火墙放行入方向：$firewallCheck。'
+        : '4. 确认无需开放额外入方向端口或仅放行 $firewallCheck。';
+
+    final clientCoturnBlock = _includeCoturn
+        ? '- STUN：`stun:$ip:3478`\n'
+              '- TURN：`turn:$ip:3478`（用户名 `rmsend` + 刚生成的随机密码）\n'
+        : '- STUN：保留客户端默认公共 STUN 即可（未部署 coturn，TURN 留空）\n';
+
+    final updateCmd = _deployMode == _DeployMode.dockerCompose
+        ? '`cd <deploy目录> && docker compose pull rmsend-server && docker compose up -d`'
+        : '从最新 Release 下载 `rmsend-server-linux-x64` 校验 SHA-256 后替换并 `systemctl restart rmsend-server`';
 
     return '''
-请帮我在一台 Linux 云服务器上自动部署 Rmsend 自建信令与中继服务，并尽量不影响服务器上已有服务。
+请帮我在一台 Linux 云服务器上部署 Rmsend 自建信令服务${_includeCoturn ? '与 coturn 中继' : ''}，并严格保证不影响服务器上已有业务。
 
-### 基础参数（请按实际环境确认）
+### 基础参数（如与实际环境不同，请先向我确认）
 - 信令域名：$domain
 - 服务器公网 IP：$ip
 - 仓库地址：https://github.com/wikze/Rmsend
 - HTTPS / WSS 方案：$proxyDesc
 - 部署方式：$deployDesc
 
-### 部署要求
-1. 先检查服务器系统版本、可用内存、已占用端口和已有服务（nginx / docker / cloudflared / coturn），避免端口冲突或停掉已有服务。
-2. 启动 `rmsend-server`：
-   - 仅监听 `127.0.0.1:3000`（`SERVER_IP=127.0.0.1`，`SERVER_PORT=3000`）
-   - 若需要限制建房权限，随机生成一个高强度 `SERVER_ACCESS_TOKEN`
-   - 验证 `http://127.0.0.1:3000/health` 返回 `ok`
-3. 安装并配置 `coturn`：
-   - `listening-port=3478`、`min-port=49152`、`max-port=49352`
-   - `lt-cred-mech`、`realm=turn.$domain`、`external-ip=$ip`
-   - 随机生成强密码，用户名设为 `rmsend`
-   - 添加私网/回环地址 `denied-peer-ip` 规则防止 SSRF 滥用
-4. 配置反代与防火墙：
-   - 按上述 HTTPS/WSS 方案接通 `https://$domain/health` → `ok` 与 `wss://$domain/v1/ws`
-   - 提醒并协助在云厂商安全组放行入方向：`TCP 3478`、`UDP 3478`、`UDP 49152-49352`（直连反代时额外放行 `TCP 443`）
-5. 安全约束：
-   - 不要把 SSH 密码、TURN 密码、访问令牌写进任何 Git 仓库文件。
-6. 完成后请输出一份清晰的 Rmsend 客户端填写清单：
-   - 信令服务器 URL：`wss://$domain/v1/ws`
-   - STUN：`stun:$ip:3478`
-   - TURN：`turn:$ip:3478`（用户名 + 生成的密码）
-   - 建议频道 ID 与随机强密码（端到端加密用）
-   - 提醒手机端扫码导入或使用 `rmsend://channel?d=...` 导入
+### 步骤 1：环境预检（严禁破坏已有服务）
+- 检查系统版本、CPU 架构（`uname -m`）、可用内存/磁盘、`docker` / `nginx` / `caddy` / `cloudflared` / `coturn` 运行状态。
+- 检查端口占用（`3000`${_includeCoturn ? '、`3478`' : ''}${_proxyMode == _ProxyMode.nginxTls ? '、`443`' : ''}）。若 `3000` 已被占用，请自动改用空闲本地端口（如 `127.0.0.1:3001`）并同步修改反代地址。
+- 不要停止、重启或覆盖任何与 Rmsend 无关的现有服务。
+
+### 步骤 2：启动 `rmsend-server`
+- 仅绑定本地回环（`SERVER_IP=127.0.0.1`、`SERVER_PORT=<信令端口>`，**禁止**直接暴露到公网）。
+- `.env` 关键参数：
+  - `TRUSTED_PROXIES=127.0.0.1,::1`（若反代在 Docker 网桥内请补上对应子网）
+  - `MAX_REQUESTS_PER_IP_PER_HOUR=1000`（连接频率限制）
+  - `MAX_MESSAGES_PER_IP_PER_HOUR=10000`（消息频率限制，避免同 Wi-Fi 多设备聊天/剪贴板误触发 429）
+  - `MAX_OFFLINE_MESSAGES_PER_CHANNEL=30`
+  $authSection
+
+### 步骤 3：$coturnSection
+
+### 步骤 4：反代与安全组
+- 按上述 HTTPS/WSS 方案接通 `https://$domain/health` 与 `wss://$domain/v1/ws`。
+- 防火墙/云厂商安全组需放行入方向：$firewallCheck。
+- **安全红线**：不要把 SSH 密码、TURN 密码、服务器访问令牌或频道密码提交到任何 Git 仓库。
+
+### 步骤 5：端到端验收（请逐条执行并回报实际输出）
+1. `curl -fsS http://127.0.0.1:<信令端口>/health` 预期返回 `ok`
+2. `curl -fsS https://$domain/health` 预期返回 `ok`
+3. 确认信令端口仅监听 `127.0.0.1`；执行 `curl -s -o /dev/null -w "%{http_code}\\n" https://$domain/v1/ws` 预期返回 `400` 或 `403`（证明路由已直达 `rmsend-server`，而非 404/502）
+$coturnVerify
+
+### 完成后请按以下清单交付给我
+- 信令服务器 URL：`wss://$domain/v1/ws`
+${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生成值>\n' : ''}$clientCoturnBlock- 建议的私人频道 ID 与强随机密码（用于端到端加密，提醒我仅在自己设备间勾选「私人频道」；分享给朋友时保持「私人频道标记」与「TURN 中继凭据」关闭）
+- 后续一键升级命令：$updateCmd
 ''';
   }
 
@@ -156,7 +212,7 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
       _StepCard(
         number: '1',
         title: '准备一台 Linux 云服务器',
-        subtitle: '推荐 Ubuntu 22.04 / Debian 12 / Alibaba Cloud Linux 3，1C1G 或 2C2G 即可流畅运行。',
+        subtitle: '推荐 Ubuntu 22.04 / Debian 12 等主流 Linux，1C1G 或 2C2G 即可流畅运行。',
         child: const Text(
           '若想给朋友使用，可让朋友各自部署自己的服务器创建独立频道，也可以分享你的共享频道二维码（共享频道默认绝不同步剪贴板）。',
           style: TextStyle(color: Colors.grey, fontSize: 13),
@@ -166,7 +222,7 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
       _StepCard(
         number: '2',
         title: '部署 rmsend-server 与 coturn',
-        subtitle: '仓库 server/deploy/ 已提供开箱即用的 Docker Compose 模板。',
+        subtitle: '默认拉取预构建镜像 ghcr.io/wikze/rmsend-server:latest，小内存服务器秒级启动（无需编译 Rust）。',
         child: RmsendCodeBlock(
           code:
               'git clone https://github.com/wikze/Rmsend.git\n'
@@ -174,14 +230,15 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
               'cp .env.example .env\n'
               'cp turnserver.conf.example turnserver.conf\n'
               '# 编辑 .env 和 turnserver.conf，填入公网 IP 与强密码\n'
-              'docker compose up -d --build\n'
+              'docker compose up -d\n'
+              '# 如需源码自编译，取消 docker-compose.yml 中 build: 注释后加 --build\n'
               'curl http://127.0.0.1:3000/health   # 预期输出 ok',
           onCopy: () => _copy(
             'git clone https://github.com/wikze/Rmsend.git\n'
                 'cd Rmsend/server/deploy\n'
                 'cp .env.example .env\n'
                 'cp turnserver.conf.example turnserver.conf\n'
-                'docker compose up -d --build\n'
+                'docker compose up -d\n'
                 'curl http://127.0.0.1:3000/health',
             '已复制部署命令',
           ),
@@ -215,6 +272,8 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
                   '  proxy_set_header Upgrade \$http_upgrade;\n'
                   '  proxy_set_header Connection "upgrade";\n'
                   '  proxy_set_header Host \$host;\n'
+                  '  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\n'
+                  '  proxy_read_timeout 360s;\n'
                   '}',
               onCopy: () => _copy(
                 'location / {\n'
@@ -223,6 +282,8 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
                     '  proxy_set_header Upgrade \$http_upgrade;\n'
                     '  proxy_set_header Connection "upgrade";\n'
                     '  proxy_set_header Host \$host;\n'
+                    '  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\n'
+                    '  proxy_read_timeout 360s;\n'
                     '}',
                 '已复制 Nginx 配置',
               ),
@@ -256,7 +317,7 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
           '• STUN：stun:<你的服务器公网IP>:3478\n'
           '• TURN：turn:<你的服务器公网IP>:3478（填写 coturn 用户名和密码）\n'
           '• 频道密码：两端保持一致（用于端到端加密与鉴权）\n'
-          '• 私人频道：仅勾选在你自己的设备之间；分享给朋友时不要开启。',
+          '• 安全分享：分享给朋友时默认不附带「私人频道标记」与「TURN 中继凭据」，保护隐私与中继流量。',
           style: TextStyle(fontSize: 13, height: 1.55),
         ),
       ),
@@ -294,13 +355,28 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
             RmsendSegmentedSwitch<_DeployMode>(
               expand: true,
               items: const [
-                RmsendSegmentItem(value: _DeployMode.dockerCompose, label: 'Docker Compose'),
-                RmsendSegmentItem(value: _DeployMode.systemdSource, label: '源码编译 + systemd'),
+                RmsendSegmentItem(value: _DeployMode.dockerCompose, label: 'Docker（预构建镜像）'),
+                RmsendSegmentItem(value: _DeployMode.systemdSource, label: '二进制 + systemd'),
               ],
               selected: _deployMode,
               onChanged: (v) => setState(() => _deployMode = v),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('同时部署 coturn 中继（P2P 失败兜底）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+              subtitle: const Text('关闭后仅部署信令服务，免开 UDP 3478 与中继端口', style: TextStyle(fontSize: 12)),
+              value: _includeCoturn,
+              onChanged: (v) => setState(() => _includeCoturn = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('强制频道密码与服务器令牌（推荐）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+              subtitle: const Text('自动生成 SERVER_ACCESS_TOKEN 并启用 REQUIRE_CHANNEL_PASSWORD=true', style: TextStyle(fontSize: 12)),
+              value: _strictAuth,
+              onChanged: (v) => setState(() => _strictAuth = v),
+            ),
+            const SizedBox(height: 6),
             TextField(
               controller: _domainController,
               onChanged: (_) => setState(() {}),

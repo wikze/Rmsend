@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/gen/strings.g.dart';
@@ -5,6 +7,7 @@ import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/model/persistence/quick_save_mode.dart';
 import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
+import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/window_dimensions_provider.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
@@ -19,7 +22,17 @@ final settingsProvider = NotifierProvider<SettingsService, SettingsState>(
   (ref) {
     return SettingsService(ref.read(persistenceProvider));
   },
-  onChanged: (_, next, ref) {
+  onChanged: (prev, next, ref) {
+    if (prev.alias != next.alias || prev.deviceModel != next.deviceModel || prev.deviceType != next.deviceType) {
+      try {
+        if (ref.read(signalingProvider).connections.isNotEmpty) {
+          unawaited(ref.redux(signalingProvider).dispatchAsync(UpdateSignalingInfoAction()));
+        }
+      } catch (_) {
+        // Ignore when signalingProvider dependencies are not overridden in isolated tests.
+      }
+    }
+
     final syncState = ref.read(parentIsolateProvider).syncState;
     if (_listEq(syncState.networkWhitelist, next.networkWhitelist) &&
         _listEq(syncState.networkBlacklist, next.networkBlacklist) &&

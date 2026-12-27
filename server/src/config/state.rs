@@ -5,7 +5,7 @@ use localsend::webrtc::signaling::{
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, RwLock};
 use uuid::Uuid;
 
 /// Runtime configuration loaded from environment variables.
@@ -15,6 +15,7 @@ pub struct ServerConfig {
     pub max_peers_per_channel: usize,
     pub max_channels: usize,
     pub max_requests_per_ip_per_hour: u32,
+    pub max_messages_per_ip_per_hour: u32,
     pub max_text_payload_bytes: usize,
     pub max_offline_messages_per_channel: usize,
     pub offline_message_ttl: Duration,
@@ -30,6 +31,7 @@ impl Default for ServerConfig {
             max_peers_per_channel: 20,
             max_channels: 1000,
             max_requests_per_ip_per_hour: 1000,
+            max_messages_per_ip_per_hour: 10_000,
             max_text_payload_bytes: 65_536,
             max_offline_messages_per_channel: 30,
             offline_message_ttl: Duration::from_secs(86_400),
@@ -50,6 +52,10 @@ impl ServerConfig {
             max_requests_per_ip_per_hour: parse_env(
                 "MAX_REQUESTS_PER_IP_PER_HOUR",
                 default.max_requests_per_ip_per_hour,
+            ),
+            max_messages_per_ip_per_hour: parse_env(
+                "MAX_MESSAGES_PER_IP_PER_HOUR",
+                default.max_messages_per_ip_per_hour,
             ),
             max_text_payload_bytes: parse_env("MAX_TEXT_PAYLOAD_BYTES", default.max_text_payload_bytes),
             max_offline_messages_per_channel: parse_env(
@@ -101,8 +107,9 @@ fn parse_bool_env(key: &str, default: bool) -> bool {
     }
 }
 
-/// Room key (`"ch:<channel_id>"` or `"ip:<ip_group>"`) -> room state.
-pub type RoomMap = Arc<Mutex<HashMap<String, RoomState>>>;
+/// Room key (`"ch:<channel_id>"` or `"ip:<ip_group>"`) -> per-room mutex.
+pub type RoomEntry = Arc<Mutex<RoomState>>;
+pub type RoomMap = Arc<RwLock<HashMap<String, RoomEntry>>>;
 
 pub struct ClientState {
     pub client: ClientInfoWithoutId,
@@ -152,8 +159,11 @@ pub struct AppState {
     /// Active rooms (both named channels and legacy IP groups).
     pub rooms: RoomMap,
 
-    /// Map of IP groups to the number of requests in the current hour.
+    /// Map of IP groups to the number of connection requests in the current hour.
     pub request_count_map: IpRequestCountMap,
+
+    /// Map of IP groups to the number of WebSocket messages in the current hour.
+    pub message_count_map: IpRequestCountMap,
 
     /// Reverse proxies whose `X-Forwarded-For` header is believed.
     pub trusted_proxies: Arc<TrustedProxies>,
@@ -165,8 +175,9 @@ pub struct AppState {
 impl AppState {
     pub fn new(trusted_proxies: TrustedProxies, config: ServerConfig) -> Self {
         Self {
-            rooms: Arc::new(Mutex::new(HashMap::new())),
+            rooms: Arc::new(RwLock::new(HashMap::new())),
             request_count_map: Arc::new(Mutex::new(HashMap::new())),
+            message_count_map: Arc::new(Mutex::new(HashMap::new())),
             trusted_proxies: Arc::new(trusted_proxies),
             config: Arc::new(config),
         }
@@ -176,14 +187,36 @@ impl AppState {
 /// Purges expired offline messages from all rooms and removes idle empty rooms.
 pub async fn cleanup_expired_rooms(rooms: &RoomMap, idle_ttl: Duration) {
     let now = Instant::now();
-    let mut rooms = rooms.lock().await;
-    for room in rooms.values_mut() {
+    let snapshot: Vec<(String, RoomEntry)> = {
+        let map = rooms.read().await;
+        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
+
+    let mut expired_keys = Vec::new();
+    for (key, entry) in snapshot {
+        let mut room = entry.lock().await;
         room.purge_expired_offline(now);
+        if room.is_expired(idle_ttl, now) {
+            expired_keys.push((key, entry.clone()));
+        }
     }
-    let before = rooms.len();
-    rooms.retain(|_, room| !room.is_expired(idle_ttl, now));
-    let removed = before.saturating_sub(rooms.len());
-    if removed > 0 {
-        tracing::info!("Cleaned up {removed} idle room(s); {} remaining", rooms.len());
+
+    if !expired_keys.is_empty() {
+        let mut map = rooms.write().await;
+        let mut removed = 0usize;
+        for (key, entry) in expired_keys {
+            if let Some(current) = map.get(&key) {
+                if Arc::ptr_eq(current, &entry) {
+                    let is_still_expired = current.lock().await.is_expired(idle_ttl, now);
+                    if is_still_expired {
+                        map.remove(&key);
+                        removed += 1;
+                    }
+                }
+            }
+        }
+        if removed > 0 {
+            tracing::info!("Cleaned up {removed} idle room(s); {} remaining", map.len());
+        }
     }
 }

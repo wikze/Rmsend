@@ -37,6 +37,7 @@ pub async fn init() -> AppState {
     // Setup scheduler
     scheduler::configure_scheduling(
         app_state.request_count_map.clone(),
+        app_state.message_count_map.clone(),
         app_state.rooms.clone(),
         channel_idle_ttl,
     )

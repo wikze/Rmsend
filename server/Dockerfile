@@ -14,7 +14,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     cargo build --release -p server && cp target/release/server /server-bin
 
-FROM debian:bookworm AS runtime
+FROM debian:bookworm-slim AS runtime
+
+LABEL org.opencontainers.image.source="https://github.com/wikze/Rmsend"
 
 COPY --from=builder /server-bin /server
 

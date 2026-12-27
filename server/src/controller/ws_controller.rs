@@ -1,5 +1,7 @@
 use crate::config::error::AppError;
-use crate::config::state::{AppState, ClientState, IpRequestCountMap, OfflineMessage, RoomMap, RoomState};
+use crate::config::state::{
+    AppState, ClientState, IpRequestCountMap, OfflineMessage, RoomEntry, RoomMap, RoomState,
+};
 use crate::util;
 use crate::util::ip::get_ip_group;
 use axum::body::Body;
@@ -17,9 +19,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
 /// Clients send a ping after 120 seconds without outgoing messages.
@@ -85,6 +88,15 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
     }
 }
 
+fn extract_header_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)?
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn token_matches(expected: &str, provided: &str) -> bool {
     expected.as_bytes().ct_eq(provided.as_bytes()).into()
 }
@@ -145,6 +157,7 @@ pub async fn ws_handler(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .or_else(|| extract_header_value(&headers, "x-channel-auth"))
                 .map(hash_auth_token);
 
             if state.config.require_channel_password && auth_hash.is_none() {
@@ -157,8 +170,12 @@ pub async fn ws_handler(
             let room_key = format!("ch:{raw_c}");
             let now = Instant::now();
             {
-                let rooms = state.rooms.lock().await;
-                if let Some(room) = rooms.get(&room_key) {
+                let (existing_entry, room_count) = {
+                    let rooms = state.rooms.read().await;
+                    (rooms.get(&room_key).cloned(), rooms.len())
+                };
+                if let Some(entry) = existing_entry {
+                    let room = entry.lock().await;
                     if !room.is_expired(state.config.channel_idle_ttl, now) {
                         if !auth_hashes_eq(&room.auth_hash, &auth_hash) {
                             return Err(AppError::status(
@@ -173,7 +190,7 @@ pub async fn ws_handler(
                             ));
                         }
                     }
-                } else if rooms.len() >= state.config.max_channels {
+                } else if room_count >= state.config.max_channels {
                     return Err(AppError::status(
                         StatusCode::SERVICE_UNAVAILABLE,
                         Some("Server channel limit reached".to_string()),
@@ -229,142 +246,210 @@ async fn handle_socket(
     let mut offline_replay: Vec<WsServerRelayTextMessage> = Vec::new();
     let mut reject: Option<JoinReject> = None;
 
+    if protect_ddos_request_count(
+        &state.request_count_map,
+        &ip_group,
+        state.config.max_requests_per_ip_per_hour,
+    )
+    .await
+    .is_err()
     {
-        'lock: {
-            let now = Instant::now();
-            let mut rooms = state.rooms.lock().await;
+        reject = Some(JoinReject::LimitReached("Limit reached"));
+    }
 
-            let max_peers = if is_channel {
-                state.config.max_peers_per_channel
+    if reject.is_none() {
+        let now = Instant::now();
+        let max_peers = if is_channel {
+            state.config.max_peers_per_channel
+        } else {
+            state.config.max_connections_per_ip
+        };
+
+        // Hold the outer read lock across insert so cleanup_expired_rooms cannot remove the entry mid-join.
+        let maybe_existing = {
+            let rooms = state.rooms.read().await;
+            if let Some(entry) = rooms.get(&room_key).cloned() {
+                Some((rooms, entry))
             } else {
-                state.config.max_connections_per_ip
-            };
+                None
+            }
+        };
 
-            let room = match rooms.get_mut(&room_key) {
-                Some(existing) => {
-                    if is_channel && existing.is_expired(state.config.channel_idle_ttl, now) {
-                        *existing = RoomState::new(auth_hash, now);
-                    }
-                    existing
+        let room_entry: Option<RoomEntry> = match maybe_existing {
+            Some((_read_guard, entry)) => {
+                let mut room = entry.lock().await;
+                if is_channel && room.is_expired(state.config.channel_idle_ttl, now) {
+                    *room = RoomState::new(auth_hash, now);
                 }
-                None => {
-                    if is_channel && rooms.len() >= state.config.max_channels {
-                        reject = Some(JoinReject::LimitReached("Channel limit reached"));
-                        break 'lock;
+
+                if is_channel && !auth_hashes_eq(&room.auth_hash, &auth_hash) {
+                    reject = Some(JoinReject::Unauthorized);
+                } else if room.peers.len() >= max_peers {
+                    reject = Some(JoinReject::LimitReached("Limit reached"));
+                } else {
+                    room.last_active = now;
+                    peers_tx = room.peers.values().map(|p| p.tx.clone()).collect();
+                    peers = room
+                        .peers
+                        .iter()
+                        .map(|(k, v)| ClientInfo::from(v.client.clone(), *k))
+                        .collect();
+
+                    room.peers.insert(
+                        peer_id,
+                        ClientState {
+                            client: ClientInfoWithoutId::from(peer.clone()),
+                            tx: tx.clone(),
+                        },
+                    );
+
+                    // Replay queued offline messages destined for this peer token.
+                    room.purge_expired_offline(now);
+                    let mut retained = Vec::with_capacity(room.offline_queue.len());
+                    while let Some(mut entry) = room.offline_queue.pop_front() {
+                        let is_self = entry.sender_token == peer_token;
+                        let already_delivered = entry.delivered_tokens.contains(&peer_token);
+                        let target_matches = entry
+                            .target_token
+                            .as_deref()
+                            .map(|t| t == peer_token)
+                            .unwrap_or(true);
+
+                        if !is_self && !already_delivered && target_matches {
+                            offline_replay.push(entry.message.clone());
+                            entry.delivered_tokens.insert(peer_token.clone());
+                            if entry.target_token.is_some() {
+                                continue;
+                            }
+                        }
+                        retained.push(entry);
                     }
-                    rooms
-                        .entry(room_key.clone())
-                        .or_insert_with(|| RoomState::new(auth_hash, now))
+                    room.offline_queue.extend(retained);
                 }
-            };
-
-            if is_channel && !auth_hashes_eq(&room.auth_hash, &auth_hash) {
-                reject = Some(JoinReject::Unauthorized);
-                break 'lock;
+                Some(entry.clone())
             }
+            None => {
+                let mut rooms = state.rooms.write().await;
+                let entry = match rooms.get(&room_key) {
+                    Some(existing) => Some(existing.clone()),
+                    None => {
+                        if is_channel && rooms.len() >= state.config.max_channels {
+                            reject = Some(JoinReject::LimitReached("Channel limit reached"));
+                            None
+                        } else {
+                            let created = Arc::new(Mutex::new(RoomState::new(auth_hash, now)));
+                            rooms.insert(room_key.clone(), created.clone());
+                            Some(created)
+                        }
+                    }
+                };
+                if let Some(ref entry) = entry {
+                    let mut room = entry.lock().await;
+                    if is_channel && room.is_expired(state.config.channel_idle_ttl, now) {
+                        *room = RoomState::new(auth_hash, now);
+                    }
 
-            if room.peers.len() >= max_peers {
-                reject = Some(JoinReject::LimitReached("Limit reached"));
-                break 'lock;
-            }
+                    if is_channel && !auth_hashes_eq(&room.auth_hash, &auth_hash) {
+                        reject = Some(JoinReject::Unauthorized);
+                    } else if room.peers.len() >= max_peers {
+                        reject = Some(JoinReject::LimitReached("Limit reached"));
+                    } else {
+                        room.last_active = now;
+                        peers_tx = room.peers.values().map(|p| p.tx.clone()).collect();
+                        peers = room
+                            .peers
+                            .iter()
+                            .map(|(k, v)| ClientInfo::from(v.client.clone(), *k))
+                            .collect();
 
-            if protect_ddos_request_count(
-                &state.request_count_map,
-                &ip_group,
-                state.config.max_requests_per_ip_per_hour,
-            )
-            .await
-            .is_err()
-            {
-                reject = Some(JoinReject::LimitReached("Limit reached"));
-                break 'lock;
-            }
+                        room.peers.insert(
+                            peer_id,
+                            ClientState {
+                                client: ClientInfoWithoutId::from(peer.clone()),
+                                tx: tx.clone(),
+                            },
+                        );
 
-            room.last_active = now;
-            peers_tx = room.peers.values().map(|p| p.tx.clone()).collect();
-            peers = room
-                .peers
-                .iter()
-                .map(|(k, v)| ClientInfo::from(v.client.clone(), *k))
-                .collect();
+                        room.purge_expired_offline(now);
+                        let mut retained = Vec::with_capacity(room.offline_queue.len());
+                        while let Some(mut msg_entry) = room.offline_queue.pop_front() {
+                            let is_self = msg_entry.sender_token == peer_token;
+                            let already_delivered = msg_entry.delivered_tokens.contains(&peer_token);
+                            let target_matches = msg_entry
+                                .target_token
+                                .as_deref()
+                                .map(|t| t == peer_token)
+                                .unwrap_or(true);
 
-            room.peers.insert(
-                peer_id,
-                ClientState {
-                    client: ClientInfoWithoutId::from(peer.clone()),
-                    tx: tx.clone(),
-                },
-            );
-
-            // Replay queued offline messages destined for this peer token.
-            room.purge_expired_offline(now);
-            let mut retained = Vec::with_capacity(room.offline_queue.len());
-            while let Some(mut entry) = room.offline_queue.pop_front() {
-                let is_self = entry.sender_token == peer_token;
-                let already_delivered = entry.delivered_tokens.contains(&peer_token);
-                let target_matches = entry
-                    .target_token
-                    .as_deref()
-                    .map(|t| t == peer_token)
-                    .unwrap_or(true);
-
-                if !is_self && !already_delivered && target_matches {
-                    offline_replay.push(entry.message.clone());
-                    entry.delivered_tokens.insert(peer_token.clone());
-                    if entry.target_token.is_some() {
-                        // Single-target offline message consumed.
-                        continue;
+                            if !is_self && !already_delivered && target_matches {
+                                offline_replay.push(msg_entry.message.clone());
+                                msg_entry.delivered_tokens.insert(peer_token.clone());
+                                if msg_entry.target_token.is_some() {
+                                    continue;
+                                }
+                            }
+                            retained.push(msg_entry);
+                        }
+                        room.offline_queue.extend(retained);
                     }
                 }
-                retained.push(entry);
+                drop(rooms);
+                entry
             }
-            room.offline_queue.extend(retained);
+        };
 
-            let active_rooms = rooms.len();
-            let total_peers: usize = rooms.values().map(|m| m.peers.len()).sum();
+        if reject.is_none() && room_entry.is_some() {
+            let active_rooms = state.rooms.read().await.len();
             tracing::info!(
-                "Connect: {room_key} / {peer_id} (rooms: {active_rooms}, total peers: {total_peers}, replayed: {})",
+                "Connect: {room_key} / {peer_id} (rooms: {active_rooms}, peers in room: {}, replayed: {})",
+                peers.len() + 1,
                 offline_replay.len()
             );
         }
-
-        if let Some(reason) = reject {
-            let (mut sender, _) = socket.split();
-            match reason {
-                JoinReject::Unauthorized => {
-                    let msg = serde_json::to_string(&WsServerMessage::Error {
-                        code: StatusCode::UNAUTHORIZED.as_u16(),
-                    })
-                    .unwrap();
-                    let _ = sender.send(Message::Text(msg.into())).await;
-                }
-                JoinReject::LimitReached(text) => {
-                    let _ = sender.send(Message::Text(text.into())).await;
-                }
-            }
-            let _ = sender.close().await;
-            return;
-        }
-
-        for peer_tx in peers_tx {
-            let _ = peer_tx.try_send(WsServerMessage::Join { peer: peer.clone() });
-        }
-
-        let _ = tx
-            .send(WsServerMessage::Hello {
-                client: peer.clone(),
-                peers,
-            })
-            .await;
-
-        for replayed in offline_replay {
-            let _ = tx.send(WsServerMessage::RelayText(replayed)).await;
-        }
     }
+
+    if let Some(reason) = reject {
+        let (mut sender, _) = socket.split();
+        match reason {
+            JoinReject::Unauthorized => {
+                let msg = serde_json::to_string(&WsServerMessage::Error {
+                    code: StatusCode::UNAUTHORIZED.as_u16(),
+                })
+                .unwrap();
+                let _ = sender.send(Message::Text(msg.into())).await;
+            }
+            JoinReject::LimitReached(text) => {
+                let _ = sender.send(Message::Text(text.into())).await;
+            }
+        }
+        let _ = sender.close().await;
+        return;
+    }
+
+    for peer_tx in peers_tx {
+        let _ = peer_tx.try_send(WsServerMessage::Join { peer: peer.clone() });
+    }
+
+    let hello_msg = WsServerMessage::Hello {
+        client: peer.clone(),
+        peers,
+    };
 
     let (mut sender, mut receiver) = socket.split();
 
+    // Send Hello and queued offline messages directly in send_task before draining rx
+    // so large offline queues (>= PEER_CHANNEL_CAPACITY) can never deadlock.
     let mut send_task = tokio::spawn(async move {
+        let serialized = serde_json::to_string(&hello_msg).unwrap();
+        if sender.send(Message::Text(serialized.into())).await.is_err() {
+            return;
+        }
+        for replayed in offline_replay {
+            let serialized = serde_json::to_string(&WsServerMessage::RelayText(replayed)).unwrap();
+            if sender.send(Message::Text(serialized.into())).await.is_err() {
+                return;
+            }
+        }
         while let Some(msg) = rx.recv().await {
             let serialized = serde_json::to_string(&msg).unwrap();
             drop(msg);
@@ -376,7 +461,7 @@ async fn handle_socket(
     });
 
     let rooms_clone = state.rooms.clone();
-    let request_count_map = state.request_count_map.clone();
+    let message_count_map = state.message_count_map.clone();
     let config = state.config.clone();
     let room_key_clone = room_key.clone();
     let ip_group_clone = ip_group.clone();
@@ -386,9 +471,9 @@ async fn handle_socket(
             if let Message::Text(text) = msg {
                 if let Ok(msg) = serde_json::from_str::<WsClientMessage>(&text) {
                     if protect_ddos_request_count(
-                        &request_count_map,
+                        &message_count_map,
                         &ip_group_clone,
-                        config.max_requests_per_ip_per_hour,
+                        config.max_messages_per_ip_per_hour,
                     )
                     .await
                     .is_err()
@@ -478,14 +563,16 @@ async fn handle_socket(
 
     {
         let now = Instant::now();
-        let mut rooms = state.rooms.lock().await;
-        let final_active_peers = match rooms.get_mut(&room_key) {
-            Some(room) => {
+        let entry = state.rooms.read().await.get(&room_key).cloned();
+        let mut should_remove: Option<RoomEntry> = None;
+        let final_active_peers = match entry {
+            Some(entry) => {
+                let mut room = entry.lock().await;
                 room.peers.remove(&peer_id);
                 room.last_active = now;
                 if room.peers.is_empty() {
                     if !is_channel && room.offline_queue.is_empty() {
-                        rooms.remove(&room_key);
+                        should_remove = Some(entry.clone());
                     }
                     0
                 } else {
@@ -495,6 +582,19 @@ async fn handle_socket(
             }
             None => 0,
         };
+
+        if let Some(target_entry) = should_remove {
+            let mut rooms = state.rooms.write().await;
+            if let Some(current) = rooms.get(&room_key) {
+                if Arc::ptr_eq(current, &target_entry) {
+                    let room = current.lock().await;
+                    if room.peers.is_empty() && room.offline_queue.is_empty() {
+                        drop(room);
+                        rooms.remove(&room_key);
+                    }
+                }
+            }
+        }
 
         tracing::info!("Disconnect: {room_key} / {peer_id} (peers left: {final_active_peers})");
     }
@@ -512,20 +612,18 @@ async fn send_update_to_other_peers_with_lock(
 ) {
     let mut peers_tx: Vec<mpsc::Sender<WsServerMessage>> = Vec::new();
     let response_info = ClientInfo::from(info.clone(), peer_id);
-    {
-        let mut rooms = rooms.lock().await;
-        if let Some(room) = rooms.get_mut(room_key) {
-            room.last_active = Instant::now();
-            if let Some(peer_state) = room.peers.get_mut(&peer_id) {
-                peer_state.client = info;
+    if let Some(entry) = rooms.read().await.get(room_key).cloned() {
+        let mut room = entry.lock().await;
+        room.last_active = Instant::now();
+        if let Some(peer_state) = room.peers.get_mut(&peer_id) {
+            peer_state.client = info;
 
-                peers_tx = room
-                    .peers
-                    .iter()
-                    .filter(|(k, _)| *k != &peer_id)
-                    .map(|(_, v)| v.tx.clone())
-                    .collect();
-            }
+            peers_tx = room
+                .peers
+                .iter()
+                .filter(|(k, _)| *k != &peer_id)
+                .map(|(_, v)| v.tx.clone())
+                .collect();
         }
     }
 
@@ -553,13 +651,11 @@ async fn send_to_peer_with_lock(
     };
 
     let mut target_peer_tx: Option<mpsc::Sender<WsServerMessage>> = None;
-    {
-        let mut rooms = rooms.lock().await;
-        if let Some(room) = rooms.get_mut(room_key) {
-            room.last_active = Instant::now();
-            if let Some(peer_state) = room.peers.get(&target) {
-                target_peer_tx = Some(peer_state.tx.clone());
-            }
+    if let Some(entry) = rooms.read().await.get(room_key).cloned() {
+        let mut room = entry.lock().await;
+        room.last_active = Instant::now();
+        if let Some(peer_state) = room.peers.get(&target) {
+            target_peer_tx = Some(peer_state.tx.clone());
         }
     }
 
@@ -603,54 +699,52 @@ async fn handle_relay_text_with_lock(
     };
 
     let mut recipients: Vec<mpsc::Sender<WsServerMessage>> = Vec::new();
-    {
+    if let Some(entry) = rooms.read().await.get(room_key).cloned() {
         let now = Instant::now();
-        let mut rooms = rooms.lock().await;
-        if let Some(room) = rooms.get_mut(room_key) {
-            room.last_active = now;
-            room.purge_expired_offline(now);
+        let mut room = entry.lock().await;
+        room.last_active = now;
+        room.purge_expired_offline(now);
 
-            let mut delivered_tokens = HashSet::new();
-            delivered_tokens.insert(origin_peer.token.clone());
+        let mut delivered_tokens = HashSet::new();
+        delivered_tokens.insert(origin_peer.token.clone());
 
-            match relay.target {
-                Some(target_uuid) => {
-                    if let Some(target_state) = room.peers.get(&target_uuid) {
-                        recipients.push(target_state.tx.clone());
-                        delivered_tokens.insert(target_state.client.token.clone());
-                    } else if relay.store_offline && max_offline_messages > 0 {
-                        if let Some(target_token) = relay.target_token {
-                            enqueue_offline_message(
-                                room,
-                                live_message.clone(),
-                                Some(target_token),
-                                origin_peer.token,
-                                delivered_tokens,
-                                max_offline_messages,
-                                now + offline_ttl,
-                            );
-                        }
-                    }
-                }
-                None => {
-                    for (id, peer_state) in &room.peers {
-                        if *id != origin_peer.id {
-                            recipients.push(peer_state.tx.clone());
-                            delivered_tokens.insert(peer_state.client.token.clone());
-                        }
-                    }
-
-                    if relay.store_offline && max_offline_messages > 0 {
+        match relay.target {
+            Some(target_uuid) => {
+                if let Some(target_state) = room.peers.get(&target_uuid) {
+                    recipients.push(target_state.tx.clone());
+                    delivered_tokens.insert(target_state.client.token.clone());
+                } else if relay.store_offline && max_offline_messages > 0 {
+                    if let Some(target_token) = relay.target_token {
                         enqueue_offline_message(
-                            room,
+                            &mut room,
                             live_message.clone(),
-                            None,
+                            Some(target_token),
                             origin_peer.token,
                             delivered_tokens,
                             max_offline_messages,
                             now + offline_ttl,
                         );
                     }
+                }
+            }
+            None => {
+                for (id, peer_state) in &room.peers {
+                    if *id != origin_peer.id {
+                        recipients.push(peer_state.tx.clone());
+                        delivered_tokens.insert(peer_state.client.token.clone());
+                    }
+                }
+
+                if relay.store_offline && max_offline_messages > 0 {
+                    enqueue_offline_message(
+                        &mut room,
+                        live_message.clone(),
+                        None,
+                        origin_peer.token,
+                        delivered_tokens,
+                        max_offline_messages,
+                        now + offline_ttl,
+                    );
                 }
             }
         }

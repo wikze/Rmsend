@@ -141,11 +141,14 @@ class UnregisterSignalingDeviceAction extends ReduxAction<NearbyDevicesService, 
 
   @override
   NearbyDevicesState reduce() {
-    return state.copyWith(
-      signalingDevices: {
-        for (final entry in state.signalingDevices.entries) entry.key: entry.value.where((e) => e.signalingId != signalingId).toSet(),
-      },
-    );
+    final next = <String, Set<Device>>{};
+    for (final entry in state.signalingDevices.entries) {
+      final filtered = entry.value.where((e) => e.signalingId != signalingId).toSet();
+      if (filtered.isNotEmpty) {
+        next[entry.key] = filtered;
+      }
+    }
+    return state.copyWith(signalingDevices: next);
   }
 }
 

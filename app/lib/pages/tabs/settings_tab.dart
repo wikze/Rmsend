@@ -100,8 +100,35 @@ class _SettingsTabState extends State<SettingsTab> {
             vm.serverState != null &&
             (vm.serverState!.alias != vm.settings.alias || vm.serverState!.port != vm.settings.port || vm.serverState!.https != vm.settings.https);
         final clipboardActive = syncOnResume || msgState.autoClipboardSyncEnabled || msgState.autoCopyIncomingClipboard;
-        final cardColor = _settingsCardColor(colorScheme);
-        final cardBorderColor = colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.6);
+        final advancedNeedsRestart =
+            vm.serverState != null && (vm.serverState!.port != vm.settings.port || vm.serverState!.https != vm.settings.https);
+        final desktopAdvancedItems = checkPlatformIsDesktop()
+            ? <Widget>[
+                if (checkPlatformIsNotWaylandDesktop())
+                  _SwitchSettingRow(
+                    label: defaultTargetPlatform == TargetPlatform.windows
+                        ? t.settingsTab.general.saveWindowPlacementWindows
+                        : t.settingsTab.general.saveWindowPlacement,
+                    value: vm.settings.saveWindowPlacement,
+                    onChanged: (b) async {
+                      await ref.notifier(settingsProvider).setSaveWindowPlacement(b);
+                    },
+                  ),
+                if (checkPlatform([TargetPlatform.windows]))
+                  _SwitchSettingRow(
+                    label: t.settingsTab.general.showInContextMenu,
+                    value: vm.showInContextMenu,
+                    onChanged: (_) => vm.onToggleShowInContextMenu(context),
+                  ),
+                if (checkPlatform([TargetPlatform.linux]))
+                  _SwitchSettingRow(
+                    label: t.settingsTab.general.softwareRendering,
+                    description: t.settingsTab.general.softwareRenderingDescription,
+                    value: vm.softwareRendering,
+                    onChanged: (_) => vm.onToggleSoftwareRendering(context),
+                  ),
+              ]
+            : const <Widget>[];
 
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -197,16 +224,6 @@ class _SettingsTabState extends State<SettingsTab> {
                               }
                             : null,
                       ),
-                      if (vm.advanced && checkPlatformIsNotWaylandDesktop())
-                        _SwitchSettingRow(
-                          label: defaultTargetPlatform == TargetPlatform.windows
-                              ? t.settingsTab.general.saveWindowPlacementWindows
-                              : t.settingsTab.general.saveWindowPlacement,
-                          value: vm.settings.saveWindowPlacement,
-                          onChanged: (b) async {
-                            await ref.notifier(settingsProvider).setSaveWindowPlacement(b);
-                          },
-                        ),
                       if (checkPlatformHasTray())
                         _SwitchSettingRow(
                           label: t.settingsTab.general.minimizeToTray,
@@ -225,19 +242,6 @@ class _SettingsTabState extends State<SettingsTab> {
                           label: t.settingsTab.general.launchMinimized,
                           value: vm.autoStartLaunchHidden,
                           onChanged: (_) => vm.onToggleAutoStartLaunchHidden(context),
-                        ),
-                      if (vm.advanced && checkPlatform([TargetPlatform.windows]))
-                        _SwitchSettingRow(
-                          label: t.settingsTab.general.showInContextMenu,
-                          value: vm.showInContextMenu,
-                          onChanged: (_) => vm.onToggleShowInContextMenu(context),
-                        ),
-                      if (vm.advanced && checkPlatform([TargetPlatform.linux]))
-                        _SwitchSettingRow(
-                          label: t.settingsTab.general.softwareRendering,
-                          description: t.settingsTab.general.softwareRenderingDescription,
-                          value: vm.softwareRendering,
-                          onChanged: (_) => vm.onToggleSoftwareRendering(context),
                         ),
                     ],
                     _SwitchSettingRow(
@@ -359,35 +363,6 @@ class _SettingsTabState extends State<SettingsTab> {
                         await ref.notifier(settingsProvider).setSaveToHistory(b);
                       },
                     ),
-                    if (vm.advanced) ...[
-                      const _SubGroupHeader(label: '高级传输选项'),
-                      _SwitchSettingRow(
-                        label: t.settingsTab.receive.verifyChecksums,
-                        value: vm.settings.verifyChecksums,
-                        onChanged: (b) async {
-                          await ref.notifier(settingsProvider).setVerifyChecksums(b);
-
-                          // The checksums are verified by the Rust server, so it needs a restart.
-                          if (ref.read(serverProvider) != null) {
-                            await ref.notifier(serverProvider).restartServerFromSettings();
-                          }
-                        },
-                      ),
-                      _SwitchSettingRow(
-                        label: t.settingsTab.send.shareViaLinkAutoAccept,
-                        value: vm.settings.shareViaLinkAutoAccept,
-                        onChanged: (b) async {
-                          await ref.notifier(settingsProvider).setShareViaLinkAutoAccept(b);
-                        },
-                      ),
-                      _SwitchSettingRow(
-                        label: t.settingsTab.send.createChecksums,
-                        value: vm.settings.createChecksums,
-                        onChanged: (b) async {
-                          await ref.notifier(settingsProvider).setCreateChecksums(b);
-                        },
-                      ),
-                    ],
                   ]),
                 ),
                 _CollapsibleSettingsSection(
@@ -450,93 +425,6 @@ class _SettingsTabState extends State<SettingsTab> {
                         await ref.notifier(settingsProvider).setAlias(alias);
                       },
                     ),
-                    if (vm.advanced) ...[
-                      const _SubGroupHeader(label: '高级网络选项'),
-                      _DropdownSettingRow<DeviceType>(
-                        label: t.settingsTab.network.deviceType,
-                        isCompact: isCompact,
-                        value: vm.deviceInfo.deviceType,
-                        items: DeviceType.values.map((type) {
-                          return DropdownMenuItem<DeviceType>(
-                            value: type,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(type.icon, size: 18),
-                                const SizedBox(width: 8),
-                                Text(type.name),
-                              ],
-                            ),
-                          );
-                        }).toList(),
-                        onChanged: (type) async {
-                          await ref.notifier(settingsProvider).setDeviceType(type);
-                        },
-                      ),
-                      _TextInputSettingRow(
-                        label: t.settingsTab.network.deviceModel,
-                        controller: vm.deviceModelController,
-                        isCompact: isCompact,
-                        onChanged: (s) async {
-                          await ref.notifier(settingsProvider).setDeviceModel(s);
-                        },
-                      ),
-                      _TextInputSettingRow(
-                        label: t.settingsTab.network.port,
-                        controller: vm.portController,
-                        isCompact: isCompact,
-                        warningText: vm.settings.port != defaultPort ? t.settingsTab.network.portWarning(defaultPort: defaultPort) : null,
-                        onChanged: (s) async {
-                          final port = int.tryParse(s);
-                          if (port != null) {
-                            await ref.notifier(settingsProvider).setPort(port);
-                          }
-                        },
-                      ),
-                      _NavigationSettingRow(
-                        label: t.settingsTab.network.network,
-                        valueText: switch (vm.settings.networkWhitelist != null || vm.settings.networkBlacklist != null) {
-                          true => t.settingsTab.network.networkOptions.filtered,
-                          false => t.settingsTab.network.networkOptions.all,
-                        },
-                        onTap: () async {
-                          await context.push(() => const NetworkInterfacesPage());
-                        },
-                      ),
-                      _TextInputSettingRow(
-                        label: t.settingsTab.network.discoveryTimeout,
-                        controller: vm.timeoutController,
-                        isCompact: isCompact,
-                        onChanged: (s) async {
-                          final timeout = int.tryParse(s);
-                          if (timeout != null) {
-                            await ref.notifier(settingsProvider).setDiscoveryTimeout(timeout);
-                          }
-                        },
-                      ),
-                      _SwitchSettingRow(
-                        label: t.settingsTab.network.encryption,
-                        value: vm.settings.https,
-                        onChanged: (b) async {
-                          final old = vm.settings.https;
-                          await ref.notifier(settingsProvider).setHttps(b);
-                          if (old && !b && context.mounted) {
-                            await EncryptionDisabledNotice.open(context);
-                          }
-                        },
-                      ),
-                      _TextInputSettingRow(
-                        label: t.settingsTab.network.multicastGroup,
-                        controller: vm.multicastController,
-                        isCompact: isCompact,
-                        warningText: vm.settings.multicastGroup != defaultMulticastGroup
-                            ? t.settingsTab.network.multicastGroupWarning(defaultMulticast: defaultMulticastGroup)
-                            : null,
-                        onChanged: (s) async {
-                          await ref.notifier(settingsProvider).setMulticastGroup(s);
-                        },
-                      ),
-                    ],
                   ]),
                 ),
                 _CollapsibleSettingsSection(
@@ -612,31 +500,157 @@ class _SettingsTabState extends State<SettingsTab> {
                       ),
                   ]),
                 ),
-                Card(
-                  margin: const EdgeInsets.only(top: 4, bottom: 20),
-                  elevation: 0,
-                  color: cardColor,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: cardBorderColor),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: SwitchListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                    title: Text(
-                      t.settingsTab.advancedSettings,
-                      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
+                _AdvancedSettingsSection(
+                  expanded: vm.advanced,
+                  needsRestart: advancedNeedsRestart,
+                  onToggle: (b) async {
+                    vm.onTapAdvanced(b);
+                    await ref.notifier(settingsProvider).setAdvancedSettingsEnabled(b);
+                  },
+                  children: _withDividers([
+                    if (advancedNeedsRestart)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        color: colorScheme.warning.withValues(alpha: isDark ? 0.14 : 0.08),
+                        child: Row(
+                          children: [
+                            Icon(Icons.info_outline_rounded, size: 18, color: colorScheme.warning),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                t.settingsTab.network.needRestart,
+                                style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.warning),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.tonal(
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              ),
+                              onPressed: () => vm.onTapRestartServer(context),
+                              child: Text(t.general.restart),
+                            ),
+                          ],
+                        ),
+                      ),
+                    const _SubGroupHeader(label: '高级网络选项'),
+                    _DropdownSettingRow<DeviceType>(
+                      label: t.settingsTab.network.deviceType,
+                      isCompact: isCompact,
+                      value: vm.deviceInfo.deviceType,
+                      items: DeviceType.values.map((type) {
+                        return DropdownMenuItem<DeviceType>(
+                          value: type,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(type.icon, size: 18),
+                              const SizedBox(width: 8),
+                              Text(type.name),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: (type) async {
+                        await ref.notifier(settingsProvider).setDeviceType(type);
+                      },
                     ),
-                    subtitle: Text(
-                      '开启后在「外观与通用」「文件接收与发送」「网络与设备」中显示更多高级项',
-                      style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+                    _TextInputSettingRow(
+                      label: t.settingsTab.network.deviceModel,
+                      controller: vm.deviceModelController,
+                      isCompact: isCompact,
+                      onChanged: (s) async {
+                        await ref.notifier(settingsProvider).setDeviceModel(s);
+                      },
                     ),
-                    value: vm.advanced,
-                    onChanged: (b) async {
-                      vm.onTapAdvanced(b);
-                      await ref.notifier(settingsProvider).setAdvancedSettingsEnabled(b);
-                    },
-                  ),
+                    _TextInputSettingRow(
+                      label: t.settingsTab.network.port,
+                      controller: vm.portController,
+                      isCompact: isCompact,
+                      warningText: vm.settings.port != defaultPort ? t.settingsTab.network.portWarning(defaultPort: defaultPort) : null,
+                      onChanged: (s) async {
+                        final port = int.tryParse(s);
+                        if (port != null) {
+                          await ref.notifier(settingsProvider).setPort(port);
+                        }
+                      },
+                    ),
+                    _NavigationSettingRow(
+                      label: t.settingsTab.network.network,
+                      valueText: switch (vm.settings.networkWhitelist != null || vm.settings.networkBlacklist != null) {
+                        true => t.settingsTab.network.networkOptions.filtered,
+                        false => t.settingsTab.network.networkOptions.all,
+                      },
+                      onTap: () async {
+                        await context.push(() => const NetworkInterfacesPage());
+                      },
+                    ),
+                    _TextInputSettingRow(
+                      label: t.settingsTab.network.discoveryTimeout,
+                      controller: vm.timeoutController,
+                      isCompact: isCompact,
+                      onChanged: (s) async {
+                        final timeout = int.tryParse(s);
+                        if (timeout != null) {
+                          await ref.notifier(settingsProvider).setDiscoveryTimeout(timeout);
+                        }
+                      },
+                    ),
+                    _SwitchSettingRow(
+                      label: t.settingsTab.network.encryption,
+                      value: vm.settings.https,
+                      onChanged: (b) async {
+                        final old = vm.settings.https;
+                        await ref.notifier(settingsProvider).setHttps(b);
+                        if (old && !b && context.mounted) {
+                          await EncryptionDisabledNotice.open(context);
+                        }
+                      },
+                    ),
+                    _TextInputSettingRow(
+                      label: t.settingsTab.network.multicastGroup,
+                      controller: vm.multicastController,
+                      isCompact: isCompact,
+                      warningText: vm.settings.multicastGroup != defaultMulticastGroup
+                          ? t.settingsTab.network.multicastGroupWarning(defaultMulticast: defaultMulticastGroup)
+                          : null,
+                      onChanged: (s) async {
+                        await ref.notifier(settingsProvider).setMulticastGroup(s);
+                      },
+                    ),
+                    const _SubGroupHeader(label: '高级传输选项'),
+                    _SwitchSettingRow(
+                      label: t.settingsTab.receive.verifyChecksums,
+                      value: vm.settings.verifyChecksums,
+                      onChanged: (b) async {
+                        await ref.notifier(settingsProvider).setVerifyChecksums(b);
+
+                        // The checksums are verified by the Rust server, so it needs a restart.
+                        if (ref.read(serverProvider) != null) {
+                          await ref.notifier(serverProvider).restartServerFromSettings();
+                        }
+                      },
+                    ),
+                    _SwitchSettingRow(
+                      label: t.settingsTab.send.shareViaLinkAutoAccept,
+                      value: vm.settings.shareViaLinkAutoAccept,
+                      onChanged: (b) async {
+                        await ref.notifier(settingsProvider).setShareViaLinkAutoAccept(b);
+                      },
+                    ),
+                    _SwitchSettingRow(
+                      label: t.settingsTab.send.createChecksums,
+                      value: vm.settings.createChecksums,
+                      onChanged: (b) async {
+                        await ref.notifier(settingsProvider).setCreateChecksums(b);
+                      },
+                    ),
+                    if (desktopAdvancedItems.isNotEmpty) ...[
+                      const _SubGroupHeader(label: '高级系统选项'),
+                      ...desktopAdvancedItems,
+                    ],
+                  ]),
                 ),
                 const SizedBox(height: 8),
                 const LocalSendLogo(withText: true),
@@ -800,6 +814,126 @@ class _CollapsibleSettingsSection extends StatelessWidget {
         children: [
           InkWell(
             onTap: onToggle,
+            borderRadius: borderRadius,
+            child: headerContent,
+          ),
+          AnimatedCrossFade(
+            crossFadeState: expanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+            duration: const Duration(milliseconds: 200),
+            firstChild: const SizedBox.shrink(),
+            secondChild: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: children,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdvancedSettingsSection extends StatelessWidget {
+  final bool expanded;
+  final bool needsRestart;
+  final ValueChanged<bool> onToggle;
+  final List<Widget> children;
+
+  const _AdvancedSettingsSection({
+    required this.expanded,
+    required this.needsRestart,
+    required this.onToggle,
+    required this.children,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    const borderRadius = BorderRadius.all(Radius.circular(16));
+    final isTv = context.watch(tvProvider);
+    final borderColor = expanded
+        ? colorScheme.primary.withValues(alpha: isDark ? 0.45 : 0.35)
+        : colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.6);
+
+    Widget headerContent = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 64),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: colorScheme.primary.withValues(alpha: isDark ? 0.2 : 0.12),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(Icons.tune_outlined, color: colorScheme.primary, size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    t.settingsTab.advancedSettings,
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    expanded ? '已展开 · 网络、传输与系统高级项' : '开启后在下方展开网络、传输与系统高级项',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            if (needsRestart) ...[
+              const SizedBox(width: 8),
+              RmsendStatusPill(label: '需重启', color: colorScheme.warning),
+            ],
+            const SizedBox(width: 8),
+            ExcludeFocus(
+              child: Switch(
+                value: expanded,
+                onChanged: onToggle,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (isTv) {
+      headerContent = TvFocusRing(
+        shape: const RoundedRectangleBorder(borderRadius: borderRadius),
+        child: headerContent,
+      );
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(top: 4, bottom: 20),
+      elevation: 0,
+      color: _settingsCardColor(colorScheme),
+      shape: RoundedRectangleBorder(
+        borderRadius: borderRadius,
+        side: BorderSide(color: borderColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: () => onToggle(!expanded),
             borderRadius: borderRadius,
             child: headerContent,
           ),

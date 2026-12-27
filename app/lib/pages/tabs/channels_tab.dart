@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +22,11 @@ import 'package:routerino/routerino.dart';
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
+
+enum _DuplicateImportChoice {
+  overwrite,
+  keepBoth,
+}
 
 /// Tab body for managing password-protected signaling channels (personal & shared).
 class ChannelsTab extends StatefulWidget {
@@ -59,6 +65,64 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
     }
   }
 
+  Future<void> _importParsedChannel(ChannelConfig parsed, {required String sourceLabel}) async {
+    final existing = ref.read(channelsProvider).firstWhereOrNull((c) => c.matchesEndpoint(parsed));
+    if (existing == null) {
+      await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(parsed));
+      if (mounted) {
+        context.showSnackBar('已$sourceLabel导入频道：${parsed.name}');
+      }
+      return;
+    }
+
+    final choice = await showDialog<_DuplicateImportChoice>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('发现已有相同频道'),
+        content: Text(
+          '本地已存在相同服务器与频道 ID 的配置：\n'
+          '• 现有名称：${existing.name}\n'
+          '• 频道 ID：${existing.channelId}\n'
+          '• 服务器：${existing.serverUrl}\n\n'
+          '是否用新导入的配置覆盖更新（会保留原有聊天记录）？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(_DuplicateImportChoice.keepBoth),
+            child: const Text('保留两份'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(_DuplicateImportChoice.overwrite),
+            child: const Text('覆盖更新'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) {
+      return;
+    }
+
+    if (choice == _DuplicateImportChoice.overwrite) {
+      await ref
+          .redux(channelsProvider)
+          .dispatchAsync(
+            UpdateChannelAction(parsed.copyWith(id: existing.id, enabled: existing.enabled)),
+          );
+      if (mounted) {
+        context.showSnackBar('已更新频道：${parsed.name}');
+      }
+    } else {
+      await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(parsed));
+      if (mounted) {
+        context.showSnackBar('已新增频道：${parsed.name}');
+      }
+    }
+  }
+
   Future<void> openScanQrImport() async {
     final raw = await scanQrCodeAndroid();
     if (raw == null || !mounted) return;
@@ -67,10 +131,7 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
       context.showSnackBar('二维码不是有效的 Rmsend 频道分享链接');
       return;
     }
-    await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(parsed));
-    if (mounted) {
-      context.showSnackBar('已扫码导入频道：${parsed.name}');
-    }
+    await _importParsedChannel(parsed, sourceLabel: '扫码');
   }
 
   Future<void> openImportDialog() async {
@@ -142,10 +203,7 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
     );
     controller.dispose();
     if (imported != null && mounted) {
-      await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(imported));
-      if (mounted) {
-        context.showSnackBar('已导入频道：${imported.name}');
-      }
+      await _importParsedChannel(imported, sourceLabel: '');
     }
   }
 
@@ -486,6 +544,15 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
+                      if (channel.enabled && (status.phase == ChannelConnectionPhase.authFailed || status.phase == ChannelConnectionPhase.error))
+                        TextButton.icon(
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                          onPressed: () {
+                            ref.redux(signalingProvider).dispatch(ReconnectChannelAction(channel.id));
+                          },
+                          icon: const Icon(Icons.refresh, size: 17),
+                          label: const Text('重试'),
+                        ),
                       TextButton.icon(
                         style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                         onPressed: () {
@@ -779,44 +846,59 @@ class _ChannelShareDialog extends StatefulWidget {
 
 class _ChannelShareDialogState extends State<_ChannelShareDialog> {
   bool _includePersonalFlag = false;
+  bool _includeTurn = false;
 
   @override
   Widget build(BuildContext context) {
-    final shareUri = widget.channel.toShareUri(includePersonalFlag: _includePersonalFlag);
+    final hasTurn = widget.channel.turnUrl.trim().isNotEmpty;
+    final shareUri = widget.channel.toShareUri(
+      includePersonalFlag: _includePersonalFlag,
+      includeTurn: hasTurn && _includeTurn,
+    );
     return AlertDialog(
       title: Text('分享频道：${widget.channel.name}'),
       content: SizedBox(
         width: 320,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: SizedBox(
+                  width: 200,
+                  height: 200,
+                  child: PrettyQrView.data(data: shareUri),
+                ),
               ),
-              child: SizedBox(
-                width: 200,
-                height: 200,
-                child: PrettyQrView.data(data: shareUri),
+              const SizedBox(height: 12),
+              if (widget.channel.isPersonal)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('包含私人频道标记'),
+                  subtitle: const Text('默认关闭，分享给朋友时更安全；仅在导入自己的设备时开启'),
+                  value: _includePersonalFlag,
+                  onChanged: (v) => setState(() => _includePersonalFlag = v),
+                ),
+              if (hasTurn)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('包含 TURN 中继凭据'),
+                  subtitle: const Text('默认关闭（仅 P2P 直连），避免中继流量被长期消耗；仅在无法直连或导入自己设备时开启'),
+                  value: _includeTurn,
+                  onChanged: (v) => setState(() => _includeTurn = v),
+                ),
+              SelectableText(
+                shareUri,
+                maxLines: 2,
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
-            ),
-            const SizedBox(height: 12),
-            if (widget.channel.isPersonal)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('包含私人频道标记'),
-                subtitle: const Text('默认关闭，分享给朋友时更安全；仅在导入自己的设备时开启'),
-                value: _includePersonalFlag,
-                onChanged: (v) => setState(() => _includePersonalFlag = v),
-              ),
-            SelectableText(
-              shareUri,
-              maxLines: 2,
-              style: const TextStyle(fontSize: 11, color: Colors.grey),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       actions: [

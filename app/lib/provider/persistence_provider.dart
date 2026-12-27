@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/model/persistence/favorite_device.dart';
 import 'package:localsend_app/model/persistence/quick_save_mode.dart';
@@ -53,6 +54,7 @@ const _wanRelayWarnMb = 'ls_wan_relay_warn_mb';
 const _autoClipboardSync = 'ls_auto_clipboard_sync';
 const _syncClipboardOnResume = 'ls_sync_clipboard_on_resume';
 const _autoCopyIncomingClipboard = 'ls_auto_copy_incoming_clipboard';
+const _channelMessages = 'ls_channel_messages';
 
 // Received file history
 const _receiveHistory = 'ls_receive_history';
@@ -309,6 +311,32 @@ class PersistenceService {
 
   Future<void> setAutoCopyIncomingClipboard(bool value) async {
     await _prefs.setBool(_autoCopyIncomingClipboard, value);
+  }
+
+  List<ChannelTextMessage> getChannelMessages() {
+    final rawList = _prefs.getStringList(_channelMessages) ?? [];
+    final result = <ChannelTextMessage>[];
+    for (final entry in rawList) {
+      try {
+        final decoded = jsonDecode(entry);
+        if (decoded is Map<String, dynamic>) {
+          final msg = ChannelTextMessageMapper.fromJson(decoded);
+          if (!msg.isClipboard) {
+            result.add(msg);
+          }
+        }
+      } catch (e) {
+        _logger.warning('Skipping malformed channel message entry', e);
+      }
+    }
+    return result;
+  }
+
+  Future<void> setChannelMessages(List<ChannelTextMessage> messages) async {
+    await _prefs.setStringList(
+      _channelMessages,
+      messages.where((m) => !m.isClipboard).map((m) => jsonEncode(m.toJson())).toList(),
+    );
   }
 
   List<ReceiveHistoryEntry> getReceiveHistory() {

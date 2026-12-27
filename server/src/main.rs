@@ -464,4 +464,69 @@ mod tests {
         .unwrap();
         assert_eq!(err_code, 413);
     }
+
+    #[tokio::test]
+    async fn offline_queue_replays_more_than_channel_capacity_without_deadlock() {
+        let mut config = ServerConfig::default();
+        config.max_offline_messages_per_channel = 45;
+        let addr = spawn_server(config).await;
+        let uri = format!("ws://{addr}/v1/ws");
+
+        let keys = derive_channel_keys("bulk-replay", "pw");
+        let ch = ChannelAuth {
+            channel_id: "bulk-replay".to_string(),
+            auth_token: Some(keys.auth_token.clone()),
+            server_token: None,
+        };
+
+        let sender = SignalingConnection::connect_with_channel(
+            &uri,
+            &peer_info("PC", "tok-pc"),
+            Some(&ch),
+        )
+        .await
+        .unwrap();
+
+        for i in 0..40 {
+            let (nonce, payload) =
+                encrypt_channel_text(&keys.e2e_key, "bulk-replay", &format!("msg-{i}")).unwrap();
+            sender
+                .send_relay_text(WsClientRelayTextMessage {
+                    message_id: Uuid::new_v4(),
+                    target: None,
+                    target_token: None,
+                    kind: ChannelMessageKind::Text,
+                    encrypted: true,
+                    nonce,
+                    payload,
+                    created_at: i as u64,
+                    store_offline: true,
+                })
+                .await
+                .unwrap();
+        }
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let mut receiver = SignalingConnection::connect_with_channel(
+            &uri,
+            &peer_info("Phone", "tok-phone"),
+            Some(&ch),
+        )
+        .await
+        .unwrap();
+
+        let mut count = 0usize;
+        timeout(Duration::from_secs(3), async {
+            while count < 40 {
+                if let Some(WsServerMessage::RelayText(m)) = receiver.rx.recv().await {
+                    assert!(m.offline);
+                    count += 1;
+                }
+            }
+        })
+        .await
+        .expect("timed out replaying > PEER_CHANNEL_CAPACITY offline messages");
+        assert_eq!(count, 40);
+    }
 }

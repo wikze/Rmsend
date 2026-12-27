@@ -23,7 +23,25 @@ import 'package:uuid/uuid.dart';
 part 'channel_messages_provider.mapper.dart';
 
 const _uuid = Uuid();
-const _maxChannelMessages = 100;
+const _maxMessagesPerRoom = 100;
+const _maxTotalMessages = 1000;
+
+List<ChannelTextMessage> _trimMessages(List<ChannelTextMessage> messages) {
+  final countsByRoom = <String, int>{};
+  final result = <ChannelTextMessage>[];
+  for (final msg in messages) {
+    final count = countsByRoom[msg.channelConfigId] ?? 0;
+    if (count >= _maxMessagesPerRoom) {
+      continue;
+    }
+    countsByRoom[msg.channelConfigId] = count + 1;
+    result.add(msg);
+    if (result.length >= _maxTotalMessages) {
+      break;
+    }
+  }
+  return result;
+}
 
 /// Synthetic room ID for direct LAN text messages (compatible with official LocalSend).
 const lanChatChannelId = '__lan__';
@@ -115,7 +133,7 @@ class ChannelMessagesService extends ReduxNotifier<ChannelMessagesState> {
 
   @override
   ChannelMessagesState init() => ChannelMessagesState(
-    messages: const [],
+    messages: _trimMessages(_persistence.getChannelMessages()),
     autoClipboardSyncEnabled: _persistence.isAutoClipboardSyncEnabled(),
     autoCopyIncomingClipboard: _persistence.isAutoCopyIncomingClipboard(),
   );
@@ -135,10 +153,11 @@ class AddChannelTextMessageAction extends ReduxAction<ChannelMessagesService, Ch
     if (state.messages.any((m) => m.id == message.id)) {
       return state;
     }
-    final next = [message, ...state.messages];
-    return state.copyWith(
-      messages: next.length > _maxChannelMessages ? next.sublist(0, _maxChannelMessages) : next,
-    );
+    final next = _trimMessages([message, ...state.messages]);
+    if (!message.isClipboard) {
+      unawaited(notifier._persistence.setChannelMessages(next));
+    }
+    return state.copyWith(messages: next);
   }
 }
 
@@ -148,15 +167,18 @@ class MarkAllChannelMessagesReadAction extends ReduxAction<ChannelMessagesServic
     if (state.unreadCount == 0) {
       return state;
     }
-    return state.copyWith(
-      messages: state.messages.map((m) => m.isRead ? m : m.copyWith(isRead: true)).toList(),
-    );
+    final next = state.messages.map((m) => m.isRead ? m : m.copyWith(isRead: true)).toList();
+    unawaited(notifier._persistence.setChannelMessages(next));
+    return state.copyWith(messages: next);
   }
 }
 
 class ClearChannelMessagesAction extends ReduxAction<ChannelMessagesService, ChannelMessagesState> {
   @override
-  ChannelMessagesState reduce() => state.copyWith(messages: const []);
+  ChannelMessagesState reduce() {
+    unawaited(notifier._persistence.setChannelMessages(const []));
+    return state.copyWith(messages: const []);
+  }
 }
 
 class MarkRoomMessagesReadAction extends ReduxAction<ChannelMessagesService, ChannelMessagesState> {
@@ -169,9 +191,9 @@ class MarkRoomMessagesReadAction extends ReduxAction<ChannelMessagesService, Cha
     if (state.unreadCountForRoom(roomId) == 0) {
       return state;
     }
-    return state.copyWith(
-      messages: state.messages.map((m) => m.channelConfigId == roomId && !m.isRead ? m.copyWith(isRead: true) : m).toList(),
-    );
+    final next = state.messages.map((m) => m.channelConfigId == roomId && !m.isRead ? m.copyWith(isRead: true) : m).toList();
+    unawaited(notifier._persistence.setChannelMessages(next));
+    return state.copyWith(messages: next);
   }
 }
 
@@ -186,6 +208,7 @@ class ClearRoomMessagesAction extends ReduxAction<ChannelMessagesService, Channe
     if (next.length == state.messages.length) {
       return state;
     }
+    unawaited(notifier._persistence.setChannelMessages(next));
     return state.copyWith(messages: next);
   }
 }
@@ -258,6 +281,10 @@ Future<String?> sendChannelTextMessage({
   var encrypted = false;
   var nonce = '';
   var payload = text;
+
+  if (config.password.isNotEmpty && (e2eKey == null || e2eKey.length != 32)) {
+    return '频道加密密钥尚未就绪，请稍后重试';
+  }
 
   if (e2eKey != null && e2eKey.length == 32) {
     final sealed = await crypto.encryptChannelText(

@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dart_mappable/dart_mappable.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
@@ -16,6 +18,7 @@ import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_isolates/constants.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/rust/api/cancel.dart' as rust_cancel;
@@ -99,12 +102,57 @@ class SignalingService extends ReduxNotifier<SignalingState> {
   final PersistenceService _persistence;
   final Ref _ref;
   final Map<String, _ActiveChannelLoop> _loops = {};
+  final Set<String> _seenClipboardIds = {};
+  DateTime? _lastOfflineToastAt;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  Timer? _reconnectDebounce;
+  Set<ConnectivityResult>? _lastConnectivity;
 
   SignalingService({
     required PersistenceService persistence,
     required Ref ref,
   }) : _persistence = persistence,
        _ref = ref;
+
+  void _ensureConnectivityListener() {
+    if (_connectivitySub != null || kIsWeb || checkPlatform([TargetPlatform.windows])) {
+      return;
+    }
+    try {
+      _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+        final current = results.toSet();
+        if (_lastConnectivity == null) {
+          _lastConnectivity = current;
+          return;
+        }
+        if (setEquals(_lastConnectivity, current)) {
+          return;
+        }
+        _lastConnectivity = current;
+        if (current.any((r) => r != ConnectivityResult.none)) {
+          _reconnectDebounce?.cancel();
+          _reconnectDebounce = Timer(const Duration(milliseconds: 600), () {
+            _ref.redux(signalingProvider).dispatch(ReconnectOnNetworkChangeAction());
+          });
+        }
+      });
+    } catch (e) {
+      _logger.warning('Failed to register connectivity listener for signaling', e);
+    }
+  }
+
+  @override
+  void dispose() {
+    _reconnectDebounce?.cancel();
+    _reconnectDebounce = null;
+    unawaited(_connectivitySub?.cancel());
+    _connectivitySub = null;
+    for (final loop in _loops.values) {
+      loop.cancelToken.cancel();
+    }
+    _loops.clear();
+    super.dispose();
+  }
 
   @override
   SignalingState init() {
@@ -121,7 +169,73 @@ class SignalingService extends ReduxNotifier<SignalingState> {
 class SetupSignalingConnection extends ReduxAction<SignalingService, SignalingState> with GlobalActions {
   @override
   SignalingState reduce() {
+    notifier._ensureConnectivityListener();
     dispatch(SyncSignalingChannelsAction());
+    return state;
+  }
+}
+
+/// Immediately resets active channel loops (except auth failures) when the network interface changes.
+class ReconnectOnNetworkChangeAction extends ReduxAction<SignalingService, SignalingState> with GlobalActions {
+  @override
+  SignalingState reduce() {
+    final channels = notifier._ref.read(channelsProvider);
+    for (final ch in channels) {
+      if (!ch.enabled) {
+        continue;
+      }
+      if (state.statuses[ch.id]?.phase == ChannelConnectionPhase.authFailed) {
+        continue;
+      }
+      final removed = notifier._loops.remove(ch.id);
+      removed?.cancelToken.cancel();
+    }
+    dispatch(SyncSignalingChannelsAction());
+    return state;
+  }
+}
+
+/// Immediately cancels and restarts a single channel loop (e.g. after a transient error or password fix).
+class ReconnectChannelAction extends ReduxAction<SignalingService, SignalingState> with GlobalActions {
+  final String channelConfigId;
+
+  ReconnectChannelAction(this.channelConfigId);
+
+  @override
+  SignalingState reduce() {
+    final removed = notifier._loops.remove(channelConfigId);
+    removed?.cancelToken.cancel();
+    dispatch(SyncSignalingChannelsAction());
+    return state;
+  }
+}
+
+/// Broadcasts the current local device info (alias, model, type) to all connected signaling channels.
+class UpdateSignalingInfoAction extends AsyncReduxAction<SignalingService, SignalingState> {
+  @override
+  Future<SignalingState> reduce() async {
+    final connections = state.connections.values.toList();
+    if (connections.isEmpty) {
+      return state;
+    }
+    final ref = notifier._ref;
+    final settings = ref.read(settingsProvider);
+    final deviceInfo = ref.read(deviceInfoProvider);
+    final ownFingerprint = ref.read(securityProvider).certificateHash;
+    final info = ClientInfoWithoutId(
+      alias: settings.alias,
+      version: protocolVersion,
+      deviceModel: deviceInfo.deviceModel,
+      deviceType: deviceInfo.deviceType.toRustDeviceType(),
+      token: ownFingerprint,
+    );
+    for (final conn in connections) {
+      try {
+        await conn.updateInfo(info: info);
+      } catch (e) {
+        _logger.warning('Failed to update signaling peer info', e);
+      }
+    }
     return state;
   }
 }
@@ -373,9 +487,6 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                       ),
                     ),
                   );
-              if (config.isPersonal) {
-                ref.read(clipboardSyncProvider).onPersonalChannelConnected();
-              }
             case WsServerMessage_Offer():
               final activeConn = connection;
               if (activeConn == null) {
@@ -393,7 +504,19 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                 );
               });
               // ignore: unawaited_futures
-              ref.redux(provider).dispatchAsync(AcceptOfferAction());
+              ref.redux(provider).dispatchAsync(AcceptOfferAction()).catchError((Object e, StackTrace st) {
+                _logger.warning('WebRTC offer handling failed on channel ${config.name}', e, st);
+                try {
+                  ref.dispose(provider);
+                } catch (_) {}
+                return WebRTCReceiveState(
+                  connection: activeConn,
+                  offer: message.field0,
+                  status: null,
+                  controller: null,
+                  sessionState: null,
+                );
+              });
             case WsServerMessage_RelayText(field0: final relayed):
               await _handleIncomingRelayText(ref, config, relayed, ownFingerprint);
             case WsServerMessage_Answer():
@@ -547,9 +670,6 @@ class _RemoveConnectionAction extends ReduxAction<SignalingService, SignalingSta
   );
 }
 
-DateTime? _lastOfflineToastAt;
-final _seenClipboardIds = <String>{};
-
 Future<void> _handleIncomingRelayText(
   Ref ref,
   ChannelConfig config,
@@ -566,6 +686,14 @@ Future<void> _handleIncomingRelayText(
     _logger.warning('Ignored clipboard message on shared channel ${config.name}');
     return;
   }
+
+  // Enforce E2E encryption on password-protected channels to prevent plaintext downgrade/injection.
+  if (config.password.isNotEmpty && !relayed.encrypted) {
+    _logger.warning('Rejected unencrypted message on password-protected channel ${config.name}');
+    return;
+  }
+
+  final signalingService = ref.notifier(signalingProvider);
 
   String plaintext;
   if (relayed.encrypted) {
@@ -594,13 +722,15 @@ Future<void> _handleIncomingRelayText(
   final notificationId = messageId.hashCode & 0x7fffffff;
 
   if (isClipboard) {
-    // Deduplicate in memory and keep clipboard sync out of the chat timeline.
-    if (_seenClipboardIds.length > 200) {
-      _seenClipboardIds.clear();
-    }
-    if (!_seenClipboardIds.add(messageId)) {
+    // Deduplicate with FIFO eviction and keep clipboard sync out of the chat timeline.
+    final seen = signalingService._seenClipboardIds;
+    if (seen.contains(messageId)) {
       return;
     }
+    while (seen.length >= 200) {
+      seen.remove(seen.first);
+    }
+    seen.add(messageId);
     if (!relayed.offline && msgState.autoCopyIncomingClipboard) {
       ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
       try {
@@ -651,8 +781,9 @@ Future<void> _handleIncomingRelayText(
     if (messenger != null) {
       if (relayed.offline) {
         final now = DateTime.now();
-        if (_lastOfflineToastAt == null || now.difference(_lastOfflineToastAt!) > const Duration(seconds: 3)) {
-          _lastOfflineToastAt = now;
+        final lastToast = signalingService._lastOfflineToastAt;
+        if (lastToast == null || now.difference(lastToast) > const Duration(seconds: 3)) {
+          signalingService._lastOfflineToastAt = now;
           messenger.showSnackBar(
             SnackBar(content: Text('收到来自「${config.name}」的离线消息，请点消息图标查看')),
           );

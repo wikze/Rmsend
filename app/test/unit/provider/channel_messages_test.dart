@@ -1,17 +1,30 @@
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/model/state/nearby_devices_state.dart';
+import 'package:localsend_app/pages/tabs/chat_tab.dart';
+import 'package:localsend_app/provider/favorites_provider.dart';
+import 'package:localsend_app/provider/logging/discovery_logs_provider.dart';
+import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
+import 'package:localsend_app/provider/network/webrtc/webrtc_sender.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:mockito/mockito.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:test/test.dart';
 
+class _FakeIsolateController extends Fake implements IsolateController {}
+
+class _FakeFavoritesService extends Fake implements FavoritesService {}
+
+class _FakeDiscoveryLogger extends Fake implements DiscoveryLogger {}
+
 class _FakePersistenceService extends Fake implements PersistenceService {
   bool autoSync = false;
   bool syncOnResume = true;
   bool autoCopyIncoming = true;
+  List<ChannelTextMessage> savedMessages = [];
 
   @override
   bool isAutoClipboardSyncEnabled() => autoSync;
@@ -35,6 +48,14 @@ class _FakePersistenceService extends Fake implements PersistenceService {
   @override
   Future<void> setAutoCopyIncomingClipboard(bool value) async {
     autoCopyIncoming = value;
+  }
+
+  @override
+  List<ChannelTextMessage> getChannelMessages() => List<ChannelTextMessage>.from(savedMessages);
+
+  @override
+  Future<void> setChannelMessages(List<ChannelTextMessage> messages) async {
+    savedMessages = List<ChannelTextMessage>.from(messages);
   }
 }
 
@@ -267,5 +288,126 @@ void main() {
     expect(state.latestChatMessageForRoom('ch-p')?.id, 'c1');
     expect(state.chatUnreadCount, 1);
     expect(state.chatUnreadCountForRoom('ch-p'), 1);
+  });
+
+  test('enforces per-room 100 message cap without evicting other rooms', () {
+    final container = createContainer();
+    final notifier = container.redux(channelMessagesProvider);
+
+    notifier.dispatch(AddChannelTextMessageAction(_msg(id: 'other-1', isClipboard: false, isPersonalChannel: false, channelConfigId: 'ch-b')));
+    for (var i = 0; i < 105; i++) {
+      notifier.dispatch(AddChannelTextMessageAction(_msg(id: 'a-$i', isClipboard: false, isPersonalChannel: false, channelConfigId: 'ch-a')));
+    }
+
+    final state = container.read(channelMessagesProvider);
+    final roomA = state.messagesForRoom('ch-a');
+    final roomB = state.messagesForRoom('ch-b');
+
+    expect(roomA.length, 100);
+    expect(roomA.first.id, 'a-5');
+    expect(roomA.last.id, 'a-104');
+    expect(roomB.map((m) => m.id).toList(), ['other-1']);
+  });
+
+  test('persists chat messages across restarts while excluding clipboard entries', () async {
+    final persistence = _FakePersistenceService();
+    final container1 = RefenaContainer(
+      overrides: [persistenceProvider.overrideWithValue(persistence)],
+    );
+
+    container1
+        .redux(channelMessagesProvider)
+        .dispatch(AddChannelTextMessageAction(_msg(id: 'chat-1', isClipboard: false, isPersonalChannel: true, channelConfigId: 'ch-p')));
+    container1
+        .redux(channelMessagesProvider)
+        .dispatch(AddChannelTextMessageAction(_msg(id: 'clip-1', isClipboard: true, isPersonalChannel: true, channelConfigId: 'ch-p')));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(persistence.savedMessages.map((m) => m.id).toList(), ['chat-1']);
+
+    final container2 = RefenaContainer(
+      overrides: [persistenceProvider.overrideWithValue(persistence)],
+    );
+    final restored = container2.read(channelMessagesProvider).messages;
+    expect(restored.map((m) => m.id).toList(), ['chat-1']);
+  });
+
+  test('UnregisterSignalingDeviceAction removes empty fingerprint map entries', () {
+    final container = RefenaContainer(
+      overrides: [
+        nearbyDevicesProvider.overrideWithNotifier(
+          (ref) => NearbyDevicesService(
+            isolateController: _FakeIsolateController(),
+            favoriteService: _FakeFavoritesService(),
+            discoveryLogs: _FakeDiscoveryLogger(),
+          ),
+        ),
+      ],
+    );
+
+    final dev = _device(
+      fingerprint: 'FP-GONE',
+      alias: 'Temp Peer',
+      signalingId: 'sig-1',
+      channels: const [
+        SignalingChannel(
+          signalingServer: 'wss://example.com/v1/ws',
+          channelConfigId: 'ch-1',
+          channelName: 'Home',
+          isPersonal: true,
+        ),
+      ],
+    );
+
+    container.redux(nearbyDevicesProvider).dispatch(RegisterSignalingDeviceAction(dev));
+    expect(container.read(nearbyDevicesProvider).signalingDevices.containsKey('FP-GONE'), isTrue);
+
+    container.redux(nearbyDevicesProvider).dispatch(UnregisterSignalingDeviceAction('sig-1'));
+    expect(container.read(nearbyDevicesProvider).signalingDevices, isEmpty);
+  });
+
+  group('WebRTC transfer stats formatters', () {
+    test('formats ETA across seconds, minutes, and hours', () {
+      expect(formatWebRtcEta(12), '剩余 12 秒');
+      expect(formatWebRtcEta(120), '剩余 2 分');
+      expect(formatWebRtcEta(135), '剩余 2 分 15 秒');
+      expect(formatWebRtcEta(3720), '剩余 1 小时 2 分');
+    });
+
+    test('formats transfer size with optional speed and ETA', () {
+      final base = formatWebRtcTransferStats(sentBytes: 1024 * 1024, totalBytes: 10 * 1024 * 1024);
+      expect(base, contains('/'));
+      expect(base, isNot(contains('/s')));
+
+      final withSpeed = formatWebRtcTransferStats(
+        sentBytes: 2 * 1024 * 1024,
+        totalBytes: 10 * 1024 * 1024,
+        speedBytesPerSec: 1024 * 1024,
+      );
+      expect(withSpeed, contains('/s'));
+      expect(withSpeed, contains('剩余 8 秒'));
+
+      final finished = formatWebRtcTransferStats(
+        sentBytes: 10 * 1024 * 1024,
+        totalBytes: 10 * 1024 * 1024,
+        speedBytesPerSec: 2 * 1024 * 1024,
+      );
+      expect(finished, contains('/s'));
+      expect(finished, isNot(contains('剩余')));
+    });
+  });
+
+  group('extractMessageUrls', () {
+    test('extracts, trims punctuation, balances parentheses, and deduplicates URLs', () {
+      const text =
+          '看看这个 https://github.com/wikze/Rmsend，还有 https://en.wikipedia.org/wiki/Rust_(programming_language)！'
+          '重复链接 (https://github.com/wikze/Rmsend) 和 http://example.com:8080/a?b=1.';
+      expect(extractMessageUrls(text), [
+        'https://github.com/wikze/Rmsend',
+        'https://en.wikipedia.org/wiki/Rust_(programming_language)',
+        'http://example.com:8080/a?b=1',
+      ]);
+      expect(extractMessageUrls('普通文本没有链接'), isEmpty);
+    });
   });
 }

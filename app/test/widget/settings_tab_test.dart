@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
@@ -25,7 +26,16 @@ class _FakePersistenceService extends Fake implements PersistenceService {
   bool autoSync = false;
   bool syncOnResume = true;
   bool autoCopyIncoming = true;
+  bool advancedSettings = false;
   List<ChannelConfig> channels = const [];
+
+  @override
+  bool getAdvancedSettingsEnabled() => advancedSettings;
+
+  @override
+  Future<void> setAdvancedSettingsEnabled(bool value) async {
+    advancedSettings = value;
+  }
 
   @override
   bool isAutoClipboardSyncEnabled() => autoSync;
@@ -53,6 +63,12 @@ class _FakePersistenceService extends Fake implements PersistenceService {
 
   @override
   List<ChannelConfig> getChannels() => channels;
+
+  @override
+  List<ChannelTextMessage> getChannelMessages() => const [];
+
+  @override
+  Future<void> setChannelMessages(List<ChannelTextMessage> messages) async {}
 }
 
 class _FakeSettingsService extends SettingsService {
@@ -238,6 +254,38 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('全部展开'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('advanced settings switch expands and collapses items directly beneath it', (tester) async {
+    await _pumpSettingsTab(tester, size: const Size(1000, 800));
+
+    final advancedCrossFade = find.descendant(
+      of: find.ancestor(
+        of: find.text(t.settingsTab.advancedSettings),
+        matching: find.byType(Card),
+      ),
+      matching: find.byType(AnimatedCrossFade),
+    );
+
+    expect(tester.widget<AnimatedCrossFade>(advancedCrossFade).crossFadeState, CrossFadeState.showFirst);
+
+    final advancedTile = find.text(t.settingsTab.advancedSettings);
+    await tester.ensureVisible(advancedTile);
+    await tester.tap(advancedTile);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<AnimatedCrossFade>(advancedCrossFade).crossFadeState, CrossFadeState.showSecond);
+    expect(find.text('高级网络选项'), findsOneWidget);
+    expect(find.text('高级传输选项'), findsOneWidget);
+    expect(find.text(t.settingsTab.network.port), findsOneWidget);
+    expect(find.text(t.settingsTab.receive.verifyChecksums), findsOneWidget);
+
+    await tester.ensureVisible(advancedTile);
+    await tester.tap(advancedTile);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<AnimatedCrossFade>(advancedCrossFade).crossFadeState, CrossFadeState.showFirst);
     expect(tester.takeException(), isNull);
   });
 }

@@ -296,19 +296,31 @@ impl SignalingConnection {
         if let Some(ch) = channel {
             uri.push_str("&c=");
             uri.push_str(&percent_encode_query_value(&ch.channel_id));
+        }
+
+        let mut request = tungstenite::client::IntoClientRequest::into_client_request(&uri)?;
+        if let Some(ch) = channel {
             if let Some(auth_token) = ch.auth_token.as_deref().filter(|s| !s.is_empty()) {
-                uri.push_str("&a=");
-                uri.push_str(&percent_encode_query_value(auth_token));
+                let header_name =
+                    tungstenite::http::header::HeaderName::from_static("x-channel-auth");
+                let header_value = tungstenite::http::header::HeaderValue::from_str(auth_token)?;
+                request.headers_mut().insert(header_name, header_value);
             }
             if let Some(server_token) = ch.server_token.as_deref().filter(|s| !s.is_empty()) {
-                uri.push_str("&k=");
-                uri.push_str(&percent_encode_query_value(server_token));
+                let header_value =
+                    tungstenite::http::header::HeaderValue::from_str(&format!(
+                        "Bearer {server_token}"
+                    ))?;
+                request
+                    .headers_mut()
+                    .insert(tungstenite::http::header::AUTHORIZATION, header_value);
             }
         }
 
-        tracing::debug!("Connecting to the signaling server at {uri}");
+        let redacted_uri = base_uri.split('?').next().unwrap_or(&base_uri);
+        tracing::debug!("Connecting to the signaling server at {redacted_uri}");
 
-        let (ws_stream, _) = connect_async(&uri).await?;
+        let (ws_stream, _) = connect_async(request).await?;
 
         tracing::debug!("Connected to the signaling server. Waiting for hello...");
 

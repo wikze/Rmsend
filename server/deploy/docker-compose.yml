@@ -1,14 +1,18 @@
-# Deploy from repository root on your Aliyun 2C2G server:
+# Deploy on any Linux VPS (1C1G / 2C2G+):
 #   cp server/deploy/.env.example server/deploy/.env
 #   cp server/deploy/turnserver.conf.example server/deploy/turnserver.conf
 #   # Edit both files with your secrets / domain / public IP
-#   docker compose -f server/deploy/docker-compose.yml up -d --build
+#   docker compose -f server/deploy/docker-compose.yml up -d
+#
+# To build from source locally instead of pulling the prebuilt GHCR image,
+# uncomment the `build:` block below and run with `--build`.
 
 services:
   rmsend-server:
-    build:
-      context: ../..
-      dockerfile: server/Dockerfile
+    image: ghcr.io/wikze/rmsend-server:latest
+    # build:
+    #   context: ../..
+    #   dockerfile: server/Dockerfile
     container_name: rmsend-server
     restart: unless-stopped
     env_file:

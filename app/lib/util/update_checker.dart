@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
@@ -159,6 +160,60 @@ RmsendReleaseAsset? selectPlatformAsset(
     case TargetPlatform.fuchsia:
       return null;
   }
+}
+
+final RegExp _sha256HexPattern = RegExp(r'^[a-fA-F0-9]{64}$');
+
+/// Parses a `SHA256SUMS.txt` file into a lowercase basename -> lowercase hex digest map.
+Map<String, String> parseSha256Sums(String content) {
+  final result = <String, String>{};
+  for (final rawLine in const LineSplitter().convert(content)) {
+    final line = rawLine.trim();
+    if (line.isEmpty || line.startsWith('#')) {
+      continue;
+    }
+    final match = RegExp(r'^([a-fA-F0-9]{64})\s+[*]?(.+)$').firstMatch(line);
+    if (match == null) {
+      continue;
+    }
+    final digest = match.group(1)!.toLowerCase();
+    final fileName = p.basename(match.group(2)!.trim().replaceAll('\\', '/')).toLowerCase();
+    if (fileName.isNotEmpty) {
+      result[fileName] = digest;
+    }
+  }
+  return result;
+}
+
+/// Finds a checksum asset matching [targetAssetName] in a release's asset list.
+RmsendReleaseAsset? findChecksumAsset(List<RmsendReleaseAsset> assets, String targetAssetName) {
+  final lowerTarget = targetAssetName.toLowerCase();
+  final candidates = <String>[
+    '$lowerTarget.sha256',
+    'sha256sums.txt',
+    'sha256sums',
+    'checksums.txt',
+  ];
+  for (final candidate in candidates) {
+    for (final asset in assets) {
+      if (asset.downloadUrl.isNotEmpty && asset.name.toLowerCase() == candidate) {
+        return asset;
+      }
+    }
+  }
+  return null;
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest data) {
+    value = data;
+  }
+
+  @override
+  void close() {}
 }
 
 /// Queries GitHub Releases API for the latest published Rmsend release.
@@ -373,6 +428,14 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
       final tempDir = await getTemporaryDirectory();
       final updatesDir = Directory(p.join(tempDir.path, 'rmsend_updates'));
       await updatesDir.create(recursive: true);
+      try {
+        await for (final entity in updatesDir.list()) {
+          if (entity is File) {
+            await entity.delete();
+          }
+        }
+      } catch (_) {}
+
       final safeName = asset.name.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_');
       targetFile = File(p.join(updatesDir.path, safeName));
       _partialFilePath = targetFile.path;
@@ -392,15 +455,21 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
         });
       }
 
+      final digestSink = _DigestSink();
+      final hashInput = sha256.startChunkedConversion(digestSink);
       sink = targetFile.openWrite();
       var received = 0;
+      var lastProgressUpdate = DateTime.fromMillisecondsSinceEpoch(0);
       await for (final chunk in response) {
         if (_cancelled) {
           throw const _DownloadCancelledException();
         }
         sink.add(chunk);
+        hashInput.add(chunk);
         received += chunk.length;
-        if (mounted) {
+        final now = DateTime.now();
+        if (mounted && now.difference(lastProgressUpdate) >= const Duration(milliseconds: 100)) {
+          lastProgressUpdate = now;
           setState(() {
             _receivedBytes = received;
             _progress = contentLength > 0 ? (received / contentLength).clamp(0.0, 1.0) : null;
@@ -408,9 +477,52 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
         }
       }
 
+      hashInput.close();
       await sink.flush();
       await sink.close();
       sink = null;
+
+      if (mounted) {
+        setState(() {
+          _receivedBytes = received;
+          _progress = 1.0;
+        });
+      }
+
+      final releaseAssets = _result?.release?.assets ?? const <RmsendReleaseAsset>[];
+      final checksumAsset = findChecksumAsset(releaseAssets, asset.name);
+      if (checksumAsset != null && digestSink.value != null) {
+        final checksumReq = await client.getUrl(Uri.parse(checksumAsset.downloadUrl)).timeout(const Duration(seconds: 10));
+        checksumReq.headers.set(HttpHeaders.userAgentHeader, 'Rmsend/${widget.currentVersion}');
+        final checksumResp = await checksumReq.close().timeout(const Duration(seconds: 10));
+        if (checksumResp.statusCode == 200) {
+          final checksumBody = await checksumResp.transform(utf8.decoder).join().timeout(const Duration(seconds: 10));
+          final parsed = parseSha256Sums(checksumBody);
+          String? expectedHash = parsed[asset.name.toLowerCase()];
+          if (expectedHash == null && checksumAsset.name.toLowerCase().endsWith('.sha256')) {
+            final parts = checksumBody.trim().split(RegExp(r'\s+'));
+            final trimmed = parts.isNotEmpty ? parts.first : '';
+            if (_sha256HexPattern.hasMatch(trimmed)) {
+              expectedHash = trimmed.toLowerCase();
+            }
+          }
+          final actualHash = digestSink.value.toString().toLowerCase();
+          if (expectedHash != null && expectedHash != actualHash) {
+            try {
+              await targetFile.delete();
+            } catch (_) {}
+            if (!mounted) {
+              return;
+            }
+            setState(() {
+              _downloading = false;
+              _progress = null;
+              _downloadError = '安装包 SHA-256 校验失败，已自动删除，请重试或前往 GitHub 手动下载。';
+            });
+            return;
+          }
+        }
+      }
 
       if (!mounted) {
         return;

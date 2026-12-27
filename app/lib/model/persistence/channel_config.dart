@@ -48,11 +48,33 @@ class ChannelConfig with ChannelConfigMappable {
     return (uri.scheme == 'ws' || uri.scheme == 'wss') && uri.host.isNotEmpty;
   }
 
+  static String normalizeServerUrl(String url) {
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.scheme.isNotEmpty && uri.host.isNotEmpty) {
+      final path = uri.path.replaceAll(RegExp(r'/+$'), '');
+      final normalized = uri.replace(
+        scheme: uri.scheme.toLowerCase(),
+        host: uri.host.toLowerCase(),
+        path: path,
+      );
+      return normalized.toString();
+    }
+    return trimmed.toLowerCase().replaceAll(RegExp(r'/+$'), '');
+  }
+
+  /// Whether this channel points at the same signaling server and channel ID as [other].
+  bool matchesEndpoint(ChannelConfig other) {
+    return normalizeServerUrl(serverUrl) == normalizeServerUrl(other.serverUrl) && channelId.trim() == other.channelId.trim();
+  }
+
   /// Generates a shareable `rmsend://channel?d=...` URI.
   ///
   /// [includePersonalFlag] defaults to false in the share UI so exporting a
   /// channel for friends never grants automatic clipboard sync permissions.
-  String toShareUri({required bool includePersonalFlag}) {
+  /// When [includeTurn] is false, TURN relay credentials are omitted so shared
+  /// links prefer direct P2P without exposing relay quotas.
+  String toShareUri({required bool includePersonalFlag, bool includeTurn = true}) {
     final payload = <String, dynamic>{
       'name': name,
       'serverUrl': serverUrl.trim(),
@@ -61,9 +83,9 @@ class ChannelConfig with ChannelConfigMappable {
       'serverToken': serverToken,
       'isPersonal': includePersonalFlag ? isPersonal : false,
       'stunServers': stunServers.map((e) => e.trim()).where((e) => e.isNotEmpty).toList(),
-      'turnUrl': turnUrl.trim(),
-      'turnUsername': turnUsername,
-      'turnCredential': turnCredential,
+      'turnUrl': includeTurn ? turnUrl.trim() : '',
+      'turnUsername': includeTurn ? turnUsername : '',
+      'turnCredential': includeTurn ? turnCredential : '',
     };
     final encoded = base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
     return 'rmsend://channel?d=$encoded';

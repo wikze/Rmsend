@@ -67,6 +67,49 @@ void main() {
       expect(ChannelConfig.tryParseShareUri('rmsend://channel?d=not-valid-base64!!!'), isNull);
       expect(ChannelConfig.tryParseShareUri('rmsend://other?d=e30'), isNull);
     });
+
+    test('strips TURN credentials when includeTurn is false while keeping STUN', () {
+      final uri = sample.toShareUri(includePersonalFlag: false, includeTurn: false);
+      final parsed = ChannelConfig.tryParseShareUri(uri);
+      expect(parsed, isNotNull);
+      expect(parsed!.stunServers, ['stun:1.2.3.4:3478']);
+      expect(parsed.turnUrl, isEmpty);
+      expect(parsed.turnUsername, isEmpty);
+      expect(parsed.turnCredential, isEmpty);
+    });
+  });
+
+  group('ChannelConfig matchesEndpoint', () {
+    test('normalizes host case and trailing slashes', () {
+      const a = ChannelConfig(
+        id: 'id-1',
+        name: 'Home',
+        serverUrl: 'WSS://Rmsend.Example.COM/v1/ws///',
+        channelId: 'vault_1',
+      );
+      const b = ChannelConfig(
+        id: 'id-2',
+        name: 'Home Copy',
+        serverUrl: 'wss://rmsend.example.com/v1/ws',
+        channelId: 'vault_1',
+      );
+      const diffChannel = ChannelConfig(
+        id: 'id-3',
+        name: 'Other',
+        serverUrl: 'wss://rmsend.example.com/v1/ws',
+        channelId: 'vault_2',
+      );
+      const diffHost = ChannelConfig(
+        id: 'id-4',
+        name: 'Other Host',
+        serverUrl: 'wss://other.example.com/v1/ws',
+        channelId: 'vault_1',
+      );
+
+      expect(a.matchesEndpoint(b), isTrue);
+      expect(a.matchesEndpoint(diffChannel), isFalse);
+      expect(a.matchesEndpoint(diffHost), isFalse);
+    });
   });
 
   group('ChannelConfig toIceServers', () {

@@ -19,10 +19,12 @@ import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/model.dart';
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:localsend_isolates/util/content_uri_helper.dart';
+import 'package:localsend_isolates/util/transfer_notification.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
+import 'package:uuid/uuid.dart';
 
 part 'webrtc_receiver.mapper.dart';
 
@@ -49,9 +51,16 @@ class WebRTCReceiveService extends ReduxNotifier<WebRTCReceiveState> {
   final ChannelConfig _channelConfig;
   final LsSignalingConnection _connection;
   final WsServerSdpMessage _offer;
+  final SettingsState _settings;
+  final List<FavoriteDevice> _favorites;
   final String _webrtcPrivateKey;
   final Ref _ref;
+  StreamSubscription<RTCStatus>? _statusSub;
   bool _decided = false;
+  bool _receiving = false;
+  bool _finished = false;
+  bool _pageClosed = false;
+  bool _disposed = false;
 
   WebRTCReceiveService({
     required ChannelConfig channelConfig,
@@ -64,8 +73,43 @@ class WebRTCReceiveService extends ReduxNotifier<WebRTCReceiveState> {
   }) : _channelConfig = channelConfig,
        _connection = connection,
        _offer = offer,
+       _settings = settings,
+       _favorites = favorites,
        _webrtcPrivateKey = webrtcPrivateKey,
        _ref = ref;
+
+  bool _shouldAutoAccept() {
+    if (_settings.quickSave) {
+      return true;
+    }
+    return _settings.quickSaveFromFavorites && _favorites.any((f) => f.fingerprint == _offer.peer.token);
+  }
+
+  void _cancelStatusSub() {
+    final sub = _statusSub;
+    _statusSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+  }
+
+  void _disposeSelf() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _cancelStatusSub();
+    try {
+      _ref.dispose(provider as ReduxProvider<WebRTCReceiveService, WebRTCReceiveState>);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelStatusSub();
+    super.dispose();
+  }
 
   @override
   WebRTCReceiveState init() {
@@ -82,14 +126,28 @@ class WebRTCReceiveService extends ReduxNotifier<WebRTCReceiveState> {
 class AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCReceiveState> {
   @override
   Future<WebRTCReceiveState> reduce() async {
-    final controller = await state.connection.acceptOffer(
-      iceServers: notifier._channelConfig.toIceServers(),
-      offer: state.offer,
-      privateKey: notifier._webrtcPrivateKey,
-    );
+    final RtcReceiveController controller;
+    try {
+      controller = await state.connection.acceptOffer(
+        iceServers: notifier._channelConfig.toIceServers(),
+        offer: state.offer,
+        privateKey: notifier._webrtcPrivateKey,
+      );
+    } catch (e) {
+      _logger.warning('Failed to accept WebRTC offer', e);
+      notifier._disposeSelf();
+      return state;
+    }
 
-    controller.listenStatus().listen((status) {
+    notifier._cancelStatusSub();
+    notifier._statusSub = controller.listenStatus().listen((status) {
+      if (notifier._disposed) {
+        return;
+      }
       dispatch(_SetStatusAction(status));
+      if (status is RTCStatus_Finished || status is RTCStatus_Error) {
+        notifier._cancelStatusSub();
+      }
     });
 
     return state.copyWith(
@@ -99,8 +157,10 @@ class AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRec
 
   @override
   void after() {
-    // ignore: discarded_futures
-    dispatchAsync(_AcceptOfferAction());
+    if (state.controller != null && !notifier._disposed) {
+      // ignore: discarded_futures
+      dispatchAsync(_AcceptOfferAction());
+    }
   }
 }
 
@@ -108,19 +168,63 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
   @override
   Future<WebRTCReceiveState> reduce() async {
     final controller = state.controller;
-    if (controller == null) {
+    if (controller == null || notifier._disposed) {
       return state;
     }
 
-    final files = await controller.listenFiles();
+    final List<FileDto> files;
+    try {
+      files = await controller.listenFiles();
+    } catch (e) {
+      _logger.warning('Failed reading WebRTC offered files', e);
+      notifier._disposeSelf();
+      return state;
+    }
+
     final convertedFiles = files.map((e) => e.toFileDto()).toList();
     final filesById = {for (final f in convertedFiles) f.id: f};
 
     void popIfPossible() {
+      if (notifier._pageClosed) {
+        return;
+      }
       final ctx = Routerino.context;
       if (Navigator.of(ctx).canPop()) {
         Navigator.of(ctx).pop();
       }
+    }
+
+    void startAccept(Map<String, String> selectedMap) {
+      if (notifier._decided || notifier._disposed) {
+        return;
+      }
+      notifier._decided = true;
+      notifier._receiving = true;
+      unawaited(
+        _receiveSelectedFiles(
+          controller: controller,
+          selectedMap: selectedMap,
+          filesById: filesById,
+          senderAlias: state.offer.peer.alias,
+          ref: notifier._ref,
+          onStatus: (s) {
+            if (!notifier._disposed) {
+              dispatch(_SetStatusAction(s));
+            }
+            if (s is RTCStatus_Finished || s is RTCStatus_Error) {
+              notifier._receiving = false;
+              notifier._finished = true;
+              notifier._cancelStatusSub();
+              if (s is RTCStatus_Finished && notifier._ref.read(settingsProvider).autoFinish) {
+                popIfPossible();
+              }
+              if (notifier._pageClosed) {
+                notifier._disposeSelf();
+              }
+            }
+          },
+        ),
+      );
     }
 
     final vm = ViewProvider((ref) {
@@ -142,32 +246,37 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
         files: convertedFiles,
         message: extractMessagePreview(convertedFiles),
         onAccept: () {
-          if (notifier._decided) return;
-          notifier._decided = true;
           final selectedMap = Map<String, String>.from(notifier._ref.read(selectedReceivingFilesProvider));
-          unawaited(
-            _receiveSelectedFiles(
-              controller: controller,
-              selectedMap: selectedMap,
-              filesById: filesById,
-              senderAlias: current.offer.peer.alias,
-              ref: notifier._ref,
-              onStatus: (s) => dispatch(_SetStatusAction(s)),
-            ),
-          );
+          startAccept(selectedMap);
         },
         onDecline: () {
-          if (notifier._decided) return;
-          notifier._decided = true;
-          unawaited(controller.decline());
-          popIfPossible();
+          notifier._pageClosed = true;
+          if (!notifier._decided) {
+            notifier._decided = true;
+            unawaited(controller.decline());
+            notifier._disposeSelf();
+            return;
+          }
+          if (notifier._finished || !notifier._receiving) {
+            notifier._disposeSelf();
+          }
         },
-        onClose: popIfPossible,
+        onClose: () {
+          notifier._pageClosed = true;
+          popIfPossible();
+          if (notifier._finished || !notifier._receiving) {
+            notifier._disposeSelf();
+          }
+        },
       );
     });
 
     // ignore: use_build_context_synchronously
     Routerino.context.notifier(selectedReceivingFilesProvider).setFiles(convertedFiles);
+
+    if (notifier._shouldAutoAccept()) {
+      startAccept({for (final f in convertedFiles) f.id: f.fileName});
+    }
 
     // ignore: unawaited_futures, use_build_context_synchronously
     Routerino.context.push(() => ReceivePage(vm));
@@ -187,11 +296,22 @@ Future<void> _receiveSelectedFiles({
   required void Function(RTCStatus) onStatus,
 }) async {
   var hadErrors = false;
+  final notificationSessionId = 'webrtc-recv-${const Uuid().v4()}';
+  var notificationStarted = false;
   try {
     final latestSettings = ref.read(settingsProvider);
     final selectedIds = selectedMap.keys.toSet();
+    final totalBytes = selectedIds.fold<int>(0, (sum, id) => sum + (filesById[id]?.size ?? 0));
+    var receivedBytes = 0;
+    final startTime = DateTime.now().millisecondsSinceEpoch;
+
     await controller.sendSelection(selection: selectedIds);
     onStatus(const RTCStatus.sending());
+
+    try {
+      TransferNotification.start(sessionId: notificationSessionId, receiving: true);
+      notificationStarted = true;
+    } catch (_) {}
 
     final destinationDir = await _resolveWritableDestinationDir(latestSettings.destination);
 
@@ -207,6 +327,18 @@ Future<void> _receiveSelectedFiles({
         sink = File(savePath).openWrite();
         await for (final chunk in fileReceiver.receive()) {
           sink.add(chunk);
+          receivedBytes += chunk.length;
+          if (notificationStarted && TransferNotification.shouldUpdate) {
+            try {
+              TransferNotification.update(
+                sessionId: notificationSessionId,
+                currentBytes: receivedBytes,
+                totalBytes: totalBytes,
+                startTime: startTime,
+                endTime: null,
+              );
+            } catch (_) {}
+          }
         }
         await sink.flush();
         await sink.close();
@@ -239,9 +371,11 @@ Future<void> _receiveSelectedFiles({
         if (sink != null) {
           await sink.close();
         }
-        await controller.sendFileStatus(
-          status: RTCSendFileResponse(id: fileId, success: false, error: e.toString()),
-        );
+        try {
+          await controller.sendFileStatus(
+            status: RTCSendFileResponse(id: fileId, success: false, error: e.toString()),
+          );
+        } catch (_) {}
       }
     }
 
@@ -249,6 +383,12 @@ Future<void> _receiveSelectedFiles({
   } catch (e) {
     _logger.warning('WebRTC receive session error', e);
     onStatus(RTCStatus.error(e.toString()));
+  } finally {
+    if (notificationStarted) {
+      try {
+        TransferNotification.stop(notificationSessionId);
+      } catch (_) {}
+    }
   }
 }
 

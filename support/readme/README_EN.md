@@ -11,14 +11,26 @@
 
 While staying **100% LAN-interoperable with official LocalSend** (same port `53317`, multicast discovery, and v2 HTTP mTLS protocol) and installing **side-by-side** with an independent identity (`org.rmsend.rmsend_app`, `rmsend_app.exe`), Rmsend adds self-hosted multi-channel WAN transfers, isolated per-channel chat, privacy-bounded clipboard sync, and offline Android QR scanning.
 
-## Key Features
+## What's New vs Upstream LocalSend (`v1.19.2`)
 
-- **LAN / Public Dual-Mode Send View**: Clearly separates local and channel peers, defaulting to **LAN-first routing** when a peer is reachable on both networks (with a manual *Force WAN* toggle for testing).
-- **Password-Protected Multi-Channel Networking**: Connect to multiple self-hosted or shared signaling servers simultaneously (`PBKDF2-HMAC-SHA256` + `HKDF-SHA256` + `ChaCha20-Poly1305` E2E encryption), with WebRTC P2P + `coturn` TURN fallback and configurable WAN file-size warnings.
-- **Per-Channel Chat Tab**: Isolated room per channel (plus a LAN room compatible with LocalSend v2 `.txt` messages), instant E2E text with short-lived in-memory offline replay, one-tap copy, and inline file attachments.
+- **LAN / Public Dual-Mode Send View**: Clearly separates local and channel peers, defaulting to **LAN-first routing** when a peer is reachable on both networks (with a manual *Force WAN* toggle and configurable WAN file-size warnings).
+- **Password-Protected Multi-Channel Networking**: Connect to multiple self-hosted or shared signaling servers simultaneously (`PBKDF2-HMAC-SHA256` + `HKDF-SHA256` + `ChaCha20-Poly1305` E2E encryption with downgrade protection, header-based `X-Channel-Auth` / `Authorization: Bearer` auth kept out of URL logs), WebRTC P2P + `coturn` TURN fallback, real-time speed/ETA & cancellable sending, foreground keepalive notifications, and instant reconnect on network switch.
+- **Per-Channel Chat Tab**: Isolated room per channel (plus a LAN room compatible with LocalSend v2 `.txt` messages), instant E2E text with per-room local persistence and short-lived in-memory offline replay, clickable URLs, one-tap copy, and inline file attachments.
 - **Privacy-Bounded Clipboard Sync**: Hard-restricted to **personal channels only** (blocked on shared channels and LAN). Continuous 1.2s polling is **OFF by default** (zero idle timer); mobile devices default to one-shot foreground-resume sync (friendly to Xiaomi/HyperOS) plus Android notification one-tap Copy and anti-loop protection.
-- **Offline QR Code Import (Android)**: Built-in **CameraX + ZXing Core** scanner supporting both camera and gallery images with zero GMS dependencies (`rmsend://channel?d=...`).
-- **In-App Self-Hosting Guide & AI Prompt**: Generic manual setup tutorial and customizable AI deployment prompt generator accessible from the Channels tab and Settings.
+- **Offline QR Code Import & Safe Sharing**: Built-in Android **CameraX + ZXing Core** scanner (camera & gallery, zero GMS). Duplicate imports prompt to overwrite or keep both; sharing strips both the *personal* flag and *TURN relay credentials* by default.
+- **Streamlined Settings, Updater & Self-Hosting**: Collapsible settings groups with inline expandable advanced settings, GitHub Release updater with streaming **SHA-256** verification, fine-grained per-room server locks with separate connection/message rate limits, prebuilt `ghcr.io/wikze/rmsend-server:latest` Docker image (no Rust compilation needed on 1C1G VPSs), and an in-app manual guide & customizable AI deployment prompt.
+
+## Tech Stack & Frameworks
+
+| Layer | Frameworks / Technologies | Purpose |
+| --- | --- | --- |
+| **Client UI** | Flutter `3.41` + Dart | Cross-platform Material 3 responsive UI (desktop & mobile) |
+| **State / Routing / Models / i18n** | Refena (`refena_flutter`), Routerino, `dart_mappable` / `freezed`, Slang | State management, navigation, serialization, and i18n codegen |
+| **Isolates & FFI Bridge** | Dart `Isolate` (`localsend_isolates` / `typed_isolates`), `flutter_rust_bridge` `2.12` | Background networking off the UI thread and typed Dart ↔ Rust calls |
+| **Rust Core Protocol** | `Tokio`, `Hyper` / `Reqwest` / `Rustls`, UDP multicast, `webrtc-rs`, `tokio-tungstenite`, `ring` / `ed25519-dalek` | HTTP v2 + mTLS, LAN discovery, WebRTC P2P, WSS signaling, PBKDF2/HKDF/ChaCha20-Poly1305 crypto |
+| **Signaling & Relay Server** | Rust `Axum` + `Tokio`, `coturn` (STUN / TURN), Docker Compose & GHCR | Multi-channel auth, ciphertext relay, offline queue, and relay fallback |
+| **Android Native** | Kotlin `MethodChannel`, AndroidX `CameraX` + `ZXing Core`, `BroadcastReceiver`, `flutter_foreground_task` | Offline GMS-free QR scanner, notification Copy action, foreground transfer keepalive |
+| **CI / Releases** | GitHub Actions | Windows installer/portable, Android arm64 APK, Linux x64 server binary, `SHA256SUMS.txt`, GHCR Docker image |
 
 ## Attribution & License
 

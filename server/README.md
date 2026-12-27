@@ -9,14 +9,14 @@ A lightweight Rust (Axum + WebSocket) signaling and encrypted short-message rela
 | `/health` | `GET`  | Returns `200 OK` (`ok`) for health checks. |
 | `/v1/ws`  | `GET`  | WebSocket upgrade endpoint supporting both legacy IP-grouped discovery and password-protected named channels. |
 
-### `/v1/ws` Query Parameters
+### `/v1/ws` Authentication & Query Parameters
 
-| Param | Required | Description |
-|-------|----------|-------------|
-| `d`   | Yes      | Base64url-encoded JSON `ClientInfoWithoutId` (`alias`, `version`, `deviceModel`, `deviceType`, `token`). |
-| `c`   | No       | Channel ID matching `[A-Za-z0-9_-]{1,64}`. When omitted, falls back to legacy IP-grouped discovery rooms. |
-| `a`   | No       | Derived channel auth token (`ChannelKeys::auth_token` via PBKDF2 + HKDF). Hashed with SHA-256 on the server and compared in constant time. The E2E encryption key never leaves clients. |
-| `k`   | No       | Server access token (required only when `SERVER_ACCESS_TOKEN` is set; may also be passed as `Authorization: Bearer <token>`). |
+| Param / Header | Required | Description |
+|----------------|----------|-------------|
+| `d` (query) | Yes | Base64url-encoded JSON `ClientInfoWithoutId` (`alias`, `version`, `deviceModel`, `deviceType`, `token`). |
+| `c` (query) | No | Channel ID matching `[A-Za-z0-9_-]{1,64}`. When omitted, falls back to legacy IP-grouped discovery rooms. |
+| `X-Channel-Auth` (header) / `a` (query) | No | Derived channel auth token (`ChannelKeys::auth_token` via PBKDF2 + HKDF). Clients send it via the `X-Channel-Auth` header so secrets stay out of URL logs; `?a=` remains accepted for legacy clients. Hashed with SHA-256 on the server and compared in constant time. The E2E encryption key never leaves clients. |
+| `Authorization: Bearer <token>` (header) / `k` (query) | No | Server access token (required only when `SERVER_ACCESS_TOKEN` is set). Clients send `Authorization: Bearer`; `?k=` remains accepted for legacy clients. |
 
 ## Configuration
 
@@ -30,7 +30,8 @@ Environment variables:
 | `MAX_CONNECTIONS_PER_IP`           | `10`        | Max concurrent connections in a legacy IP room. |
 | `MAX_PEERS_PER_CHANNEL`            | `20`        | Max concurrent peers in a named channel. |
 | `MAX_CHANNELS`                     | `1000`      | Max active named channels held in memory. |
-| `MAX_REQUESTS_PER_IP_PER_HOUR`     | `1000`      | WebSocket messages/connections per IP group per hour. |
+| `MAX_REQUESTS_PER_IP_PER_HOUR`     | `1000`      | WebSocket connection upgrades per IP group per hour. |
+| `MAX_MESSAGES_PER_IP_PER_HOUR`     | `10000`     | WebSocket messages (chat / clipboard / signaling) per IP group per hour. |
 | `MAX_TEXT_PAYLOAD_BYTES`           | `65536`     | Max byte length of a relayed `RELAY_TEXT` payload (returns error code `413` if exceeded). |
 | `MAX_OFFLINE_MESSAGES_PER_CHANNEL` | `30`        | Max in-memory offline encrypted messages kept per channel. |
 | `OFFLINE_MESSAGE_TTL_SECS`         | `86400`     | Expiry duration for queued offline messages (seconds). |
@@ -38,16 +39,18 @@ Environment variables:
 | `REQUIRE_CHANNEL_PASSWORD`         | `false`     | Require non-empty `a` auth token for all named channels (`401` otherwise). |
 | `SERVER_ACCESS_TOKEN`              | *(empty)*   | Optional server-wide access key (`403` on missing/wrong token). |
 
-## Deploying on Aliyun 2C2G (Docker Compose + coturn)
+## Deploying on a Linux VPS (Docker Compose + coturn)
 
-Templates live in `server/deploy/`:
+Templates live in `server/deploy/`. By default, `docker-compose.yml` pulls the prebuilt `ghcr.io/wikze/rmsend-server:latest` image so even a 1C1G VPS starts in seconds without compiling Rust locally:
 
 ```bash
 cp server/deploy/.env.example server/deploy/.env
 cp server/deploy/turnserver.conf.example server/deploy/turnserver.conf
 # Edit .env and turnserver.conf (set public IP, TURN credentials, realm, etc.)
-docker compose -f server/deploy/docker-compose.yml up -d --build
+docker compose -f server/deploy/docker-compose.yml up -d
 ```
+
+To build from source instead (e.g. on arm64 or with local modifications), uncomment the `build:` block in `server/deploy/docker-compose.yml` and run `docker compose -f server/deploy/docker-compose.yml up -d --build`.
 
 ### Firewall / Security Group Rules
 

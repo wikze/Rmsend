@@ -30,6 +30,82 @@ import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:refena_flutter/refena_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+final _urlPattern = RegExp(r'''https?://[^\s<>"'\u3000-\u303F\uFF00-\uFFEF]+''', caseSensitive: false);
+
+String _trimUrlTrailingPunctuation(String raw) {
+  var result = raw;
+  while (result.isNotEmpty) {
+    final last = result[result.length - 1];
+    if ('.,;:!?\'"，。！？；：'.contains(last)) {
+      result = result.substring(0, result.length - 1);
+      continue;
+    }
+    if (last == ')' && '('.allMatches(result).length < ')'.allMatches(result).length) {
+      result = result.substring(0, result.length - 1);
+      continue;
+    }
+    if (last == ']' && '['.allMatches(result).length < ']'.allMatches(result).length) {
+      result = result.substring(0, result.length - 1);
+      continue;
+    }
+    if (last == '}' && '{'.allMatches(result).length < '}'.allMatches(result).length) {
+      result = result.substring(0, result.length - 1);
+      continue;
+    }
+    break;
+  }
+  return result;
+}
+
+/// Extracts unique, valid HTTP/HTTPS URLs from [text] in order of appearance.
+List<String> extractMessageUrls(String text) {
+  final seen = <String>{};
+  final urls = <String>[];
+  for (final match in _urlPattern.allMatches(text)) {
+    final cleaned = _trimUrlTrailingPunctuation(match.group(0)!);
+    final uri = Uri.tryParse(cleaned);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty) {
+      if (seen.add(cleaned)) {
+        urls.add(cleaned);
+      }
+    }
+  }
+  return urls;
+}
+
+List<TextSpan> _buildHighlightedSpans(String text, Color linkColor) {
+  final spans = <TextSpan>[];
+  var cursor = 0;
+  for (final match in _urlPattern.allMatches(text)) {
+    final raw = match.group(0)!;
+    final cleaned = _trimUrlTrailingPunctuation(raw);
+    final uri = Uri.tryParse(cleaned);
+    final isValid = uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty;
+    if (!isValid) {
+      continue;
+    }
+    if (match.start > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, match.start)));
+    }
+    spans.add(
+      TextSpan(
+        text: cleaned,
+        style: TextStyle(
+          color: linkColor,
+          decoration: TextDecoration.underline,
+          decorationColor: linkColor,
+        ),
+      ),
+    );
+    cursor = match.start + cleaned.length;
+  }
+  if (cursor < text.length) {
+    spans.add(TextSpan(text: text.substring(cursor)));
+  }
+  return spans;
+}
 
 /// Reusable modal bottom sheet for configuring personal-channel clipboard sync.
 Future<void> showClipboardSyncSettingsSheet(BuildContext context) async {
@@ -636,6 +712,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
           final selected = room.id == activeRoomId;
           final (icon, dotColor) = _roomVisuals(room, colorScheme);
           return ChoiceChip(
+            showCheckmark: false,
             selected: selected,
             avatar: Badge.count(
               count: room.unreadCount,
@@ -777,6 +854,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
                         return Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
+                            showCheckmark: false,
                             visualDensity: VisualDensity.compact,
                             label: Text(target.label, style: const TextStyle(fontSize: 12)),
                             selected: selected,
@@ -931,6 +1009,7 @@ class _MessageBubble extends StatelessWidget {
     final bubbleColor = isOutgoing
         ? theme.colorScheme.primaryContainer
         : (theme.colorScheme.secondaryContainerIfDark ?? theme.colorScheme.surfaceContainerLow);
+    final urls = extractMessageUrls(message.text);
 
     return Align(
       alignment: isOutgoing ? Alignment.centerRight : Alignment.centerLeft,
@@ -978,21 +1057,72 @@ class _MessageBubble extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 4),
-              SelectableText(message.text),
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              if (urls.isEmpty)
+                SelectableText(message.text)
+              else
+                SelectableText.rich(
+                  TextSpan(
+                    style: DefaultTextStyle.of(context).style,
+                    children: _buildHighlightedSpans(message.text, theme.colorScheme.primary),
                   ),
-                  onPressed: onCopy,
-                  icon: const Icon(Icons.copy, size: 14),
-                  label: const Text('复制', style: TextStyle(fontSize: 12)),
                 ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: urls.isEmpty
+                        ? const SizedBox.shrink()
+                        : Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: urls.take(3).map((url) {
+                              final host = Uri.tryParse(url)?.host ?? url;
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () async {
+                                  final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+                                  if (!ok && context.mounted) {
+                                    context.showSnackBar('无法打开链接：$url');
+                                  }
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primary.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.open_in_new_rounded, size: 12, color: theme.colorScheme.primary),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          host,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 11.5, color: theme.colorScheme.primary, fontWeight: FontWeight.w500),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                  ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: onCopy,
+                    icon: const Icon(Icons.copy, size: 14),
+                    label: const Text('复制', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
               ),
             ],
           ),

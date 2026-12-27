@@ -368,6 +368,7 @@ class _SendTabState extends State<SendTab> {
                               Padding(
                                 padding: const EdgeInsets.only(right: 8),
                                 child: ChoiceChip(
+                                  showCheckmark: false,
                                   visualDensity: VisualDensity.compact,
                                   label: const Text('全部频道'),
                                   selected: _selectedChannelFilterId == null,
@@ -378,6 +379,7 @@ class _SendTabState extends State<SendTab> {
                                 (ch) => Padding(
                                   padding: const EdgeInsets.only(right: 8),
                                   child: ChoiceChip(
+                                    showCheckmark: false,
                                     visualDensity: VisualDensity.compact,
                                     label: Text(ch.name),
                                     selected: _selectedChannelFilterId == ch.id,
