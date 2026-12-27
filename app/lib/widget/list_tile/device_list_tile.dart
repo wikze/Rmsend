@@ -17,6 +17,7 @@ class DeviceListTile extends StatelessWidget {
   final double? progress;
   final VoidCallback? onTap;
   final VoidCallback? onDetailsTap;
+  final VoidCallback? onMessageTap;
 
   const DeviceListTile({
     required this.device,
@@ -26,6 +27,7 @@ class DeviceListTile extends StatelessWidget {
     this.progress,
     this.onTap,
     this.onDetailsTap,
+    this.onMessageTap,
   });
 
   @override
@@ -43,10 +45,22 @@ class DeviceListTile extends StatelessWidget {
           ],
         ],
       ),
-      trailing: onDetailsTap != null
-          ? IconButton(
-              icon: const Icon(Icons.info_outline),
-              onPressed: onDetailsTap,
+      trailing: (onMessageTap != null || onDetailsTap != null)
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onMessageTap != null)
+                  IconButton(
+                    tooltip: '发信息',
+                    icon: const Icon(Icons.chat_bubble_outline),
+                    onPressed: onMessageTap,
+                  ),
+                if (onDetailsTap != null)
+                  IconButton(
+                    icon: const Icon(Icons.info_outline),
+                    onPressed: onDetailsTap,
+                  ),
+              ],
             )
           : null,
       subTitle: Wrap(

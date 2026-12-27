@@ -55,6 +55,8 @@ const _stunServers = 'ls_stun_servers';
 const _channels = 'ls_channels';
 const _webrtcPrivateKey = 'ls_webrtc_private_key';
 const _wanRelayWarnMb = 'ls_wan_relay_warn_mb';
+const _autoClipboardSync = 'ls_auto_clipboard_sync';
+const _autoCopyIncomingClipboard = 'ls_auto_copy_incoming_clipboard';
 
 // Received file history
 const _receiveHistory = 'ls_receive_history';
@@ -296,6 +298,22 @@ class PersistenceService {
 
   Future<void> setWanRelayWarnMb(int mb) async {
     await _prefs.setInt(_wanRelayWarnMb, mb < 0 ? 0 : mb);
+  }
+
+  bool isAutoClipboardSyncEnabled() {
+    return _prefs.getBool(_autoClipboardSync) ?? true;
+  }
+
+  Future<void> setAutoClipboardSyncEnabled(bool value) async {
+    await _prefs.setBool(_autoClipboardSync, value);
+  }
+
+  bool isAutoCopyIncomingClipboard() {
+    return _prefs.getBool(_autoCopyIncomingClipboard) ?? true;
+  }
+
+  Future<void> setAutoCopyIncomingClipboard(bool value) async {
+    await _prefs.setBool(_autoCopyIncomingClipboard, value);
   }
 
   List<ReceiveHistoryEntry> getReceiveHistory() {

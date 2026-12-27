@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/pages/channel_messages_page.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
@@ -9,6 +10,7 @@ import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:nanoid2/nanoid2.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:refena_flutter/refena_flutter.dart';
+import 'package:routerino/routerino.dart';
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
@@ -184,6 +186,11 @@ class _ChannelsPageState extends State<ChannelsPage> with Refena {
       appBar: AppBar(
         title: const Text('公网频道'),
         actions: [
+          IconButton(
+            tooltip: '消息与剪贴板',
+            icon: const Icon(Icons.chat_bubble_outline),
+            onPressed: () async => await context.push(() => const ChannelMessagesPage()),
+          ),
           IconButton(
             tooltip: '导入分享链接',
             icon: const Icon(Icons.qr_code_scanner),

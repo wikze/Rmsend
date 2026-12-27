@@ -1,15 +1,21 @@
 import 'dart:async';
 
 import 'package:dart_mappable/dart_mappable.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
 import 'package:localsend_app/provider/network/webrtc/webrtc_receiver.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_isolates/constants.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/rust/api/cancel.dart' as rust_cancel;
@@ -18,6 +24,7 @@ import 'package:localsend_isolates/rust/api/model.dart' as rust;
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:logging/logging.dart';
 import 'package:refena_flutter/refena_flutter.dart';
+import 'package:routerino/routerino.dart';
 
 part 'signaling_provider.mapper.dart';
 
@@ -374,9 +381,8 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
               });
               // ignore: unawaited_futures
               ref.redux(provider).dispatchAsync(AcceptOfferAction());
-            case WsServerMessage_RelayText():
-              // Handled in Stage 3 (instant copy message & personal clipboard sync).
-              break;
+            case WsServerMessage_RelayText(field0: final relayed):
+              await _handleIncomingRelayText(ref, config, relayed, ownFingerprint);
             case WsServerMessage_Answer():
               break;
             case WsServerMessage_Error(code: final code):
@@ -513,6 +519,125 @@ class _RemoveConnectionAction extends ReduxAction<SignalingService, SignalingSta
         if (entry.key != channelConfigId) entry.key: entry.value,
     },
   );
+}
+
+DateTime? _lastOfflineToastAt;
+
+Future<void> _handleIncomingRelayText(
+  Ref ref,
+  ChannelConfig config,
+  WsServerRelayTextMessage relayed,
+  String ownFingerprint,
+) async {
+  if (relayed.sender.token == ownFingerprint) {
+    return;
+  }
+
+  final isClipboard = relayed.kind == ChannelMessageKind.clipboard;
+  // Hard privacy boundary: reject clipboard sync messages on shared channels.
+  if (isClipboard && !config.isPersonal) {
+    _logger.warning('Ignored clipboard message on shared channel ${config.name}');
+    return;
+  }
+
+  String plaintext;
+  if (relayed.encrypted) {
+    final e2eKey = ref.read(signalingProvider).channelE2eKeys[config.id];
+    if (e2eKey == null || e2eKey.length != 32) {
+      _logger.warning('Missing E2E key for encrypted message on channel ${config.name}');
+      return;
+    }
+    try {
+      plaintext = await crypto.decryptChannelText(
+        e2EKey: e2eKey,
+        channelId: config.channelId.trim(),
+        nonce: relayed.nonce,
+        payload: relayed.payload,
+      );
+    } catch (e) {
+      _logger.warning('Failed to decrypt relayed message on channel ${config.name}', e);
+      return;
+    }
+  } else {
+    plaintext = relayed.payload;
+  }
+
+  final messageId = relayed.messageId.uuid;
+  final msgState = ref.read(channelMessagesProvider);
+  if (msgState.messages.any((m) => m.id == messageId)) {
+    return;
+  }
+
+  final entry = ChannelTextMessage(
+    id: messageId,
+    channelConfigId: config.id,
+    channelName: config.name,
+    isPersonalChannel: config.isPersonal,
+    senderAlias: relayed.sender.alias,
+    senderFingerprint: relayed.sender.token,
+    isClipboard: isClipboard,
+    text: plaintext,
+    createdAt: DateTime.fromMillisecondsSinceEpoch(relayed.createdAt.toInt()),
+    outgoing: false,
+    offlineReplayed: relayed.offline,
+    isRead: false,
+  );
+  ref.redux(channelMessagesProvider).dispatch(AddChannelTextMessageAction(entry));
+
+  final notificationId = messageId.hashCode & 0x7fffffff;
+  if (isClipboard) {
+    if (!relayed.offline && msgState.autoCopyIncomingClipboard) {
+      ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
+      try {
+        await Clipboard.setData(ClipboardData(text: plaintext));
+      } catch (e) {
+        _logger.warning('Failed to auto-apply incoming clipboard', e);
+      }
+    }
+    await showMessageNotificationAndroid(
+      title: '剪贴板已同步 · ${relayed.sender.alias}',
+      body: plaintext,
+      copyText: plaintext,
+      notificationId: notificationId,
+    );
+  } else {
+    await showMessageNotificationAndroid(
+      title: '${relayed.sender.alias} (${config.name})',
+      body: plaintext,
+      copyText: plaintext,
+      notificationId: notificationId,
+    );
+
+    final ctx = Routerino.context;
+    if (ctx.mounted) {
+      final messenger = ScaffoldMessenger.maybeOf(ctx);
+      if (messenger != null) {
+        if (relayed.offline) {
+          final now = DateTime.now();
+          if (_lastOfflineToastAt == null || now.difference(_lastOfflineToastAt!) > const Duration(seconds: 3)) {
+            _lastOfflineToastAt = now;
+            messenger.showSnackBar(
+              SnackBar(content: Text('收到来自「${config.name}」的离线消息，请点消息图标查看')),
+            );
+          }
+        } else {
+          final preview = plaintext.length > 48 ? '${plaintext.substring(0, 48)}…' : plaintext;
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text('${relayed.sender.alias}：$preview'),
+              action: SnackBarAction(
+                label: '复制',
+                onPressed: () {
+                  ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
+                  unawaited(Clipboard.setData(ClipboardData(text: plaintext)));
+                },
+              ),
+            ),
+          );
+        }
+      }
+    }
+  }
 }
 
 extension ClientInfoExt on ClientInfo {

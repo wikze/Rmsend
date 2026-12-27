@@ -74,6 +74,11 @@
 
         </activity>
 
+        <!-- Quick copy action receiver for Rmsend channel text / clipboard notifications. -->
+        <receiver
+            android:name=".CopyTextReceiver"
+            android:exported="false" />
+
         <!-- Quick tile to launch the app -->
         <service
             android:name=".QuickTileService"

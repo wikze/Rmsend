@@ -1,7 +1,12 @@
 package org.localsend.localsend_app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -30,6 +35,8 @@ private const val REQUEST_CODE_PICK_DIRECTORY = 1
 private const val REQUEST_CODE_PICK_DIRECTORY_PATH = 2
 private const val REQUEST_CODE_PICK_FILE = 3
 private const val REQUEST_CODE_LOCAL_NETWORK = 4
+private const val REQUEST_CODE_POST_NOTIFICATIONS = 5
+private const val MESSAGE_NOTIFICATION_CHANNEL_ID = "rmsend_messages"
 
 // Not available as a constant in compileSdk 36.
 private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -140,6 +147,17 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "requestNotificationPermission" -> {
+                    if (hasNotificationPermission()) {
+                        result.success(true)
+                    } else {
+                        pendingPermissionResult = result
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_CODE_POST_NOTIFICATIONS)
+                    }
+                }
+
+                "showMessageNotification" -> handleShowMessageNotification(call, result)
+
                 else -> result.notImplemented()
             }
         }
@@ -155,10 +173,87 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_CODE_LOCAL_NETWORK) {
+        if (requestCode == REQUEST_CODE_LOCAL_NETWORK || requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
             pendingPermissionResult?.success(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
             pendingPermissionResult = null
         }
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return true
+        }
+        return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun handleShowMessageNotification(call: MethodCall, result: MethodChannel.Result) {
+        if (!hasNotificationPermission()) {
+            result.success(false)
+            return
+        }
+
+        val title = call.argument<String>("title") ?: "Rmsend"
+        val body = call.argument<String>("body") ?: ""
+        val copyText = call.argument<String>("copyText") ?: body
+        val notificationId = call.argument<Int>("notificationId") ?: ((System.currentTimeMillis() and 0x7fffffffL).toInt())
+
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                MESSAGE_NOTIFICATION_CHANNEL_ID,
+                "Rmsend 消息与剪贴板",
+                NotificationManager.IMPORTANCE_HIGH,
+            )
+            notificationManager.createNotificationChannel(channel)
+        }
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val copyIntent = Intent(this, CopyTextReceiver::class.java).apply {
+            action = CopyTextReceiver.ACTION_COPY_TEXT
+            putExtra(CopyTextReceiver.EXTRA_TEXT, copyText)
+            putExtra(CopyTextReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val copyPendingIntent = PendingIntent.getBroadcast(
+            this,
+            notificationId,
+            copyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, MESSAGE_NOTIFICATION_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val copyAction = Notification.Action.Builder(
+            null,
+            "复制",
+            copyPendingIntent,
+        ).build()
+
+        val notification = builder
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(copyAction)
+            .build()
+
+        notificationManager.notify(notificationId, notification)
+        result.success(true)
     }
 
     /// Absolute path of the shared "Download" directory (usually /storage/emulated/0/Download).

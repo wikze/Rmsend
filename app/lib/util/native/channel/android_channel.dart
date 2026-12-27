@@ -1,4 +1,5 @@
 import 'package:dart_mappable/dart_mappable.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 
@@ -86,6 +87,43 @@ Future<void> flushPendingShareIntentsAndroid() async {
 Future<void> openGallery() async {
   _logger.info('Opening gallery');
   await _methodChannel.invokeMethod('openGallery');
+}
+
+/// Requests POST_NOTIFICATIONS permission on Android 13+.
+Future<bool> requestNotificationPermissionAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('requestNotificationPermission') ?? false;
+  } catch (e) {
+    _logger.warning('Could not request notification permission', e);
+    return false;
+  }
+}
+
+/// Shows an Android notification with a one-tap "复制" broadcast action.
+Future<bool> showMessageNotificationAndroid({
+  required String title,
+  required String body,
+  required String copyText,
+  required int notificationId,
+}) async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('showMessageNotification', {
+          'title': title,
+          'body': body,
+          'copyText': copyText,
+          'notificationId': notificationId,
+        }) ??
+        false;
+  } catch (e) {
+    _logger.warning('Could not show message notification', e);
+    return false;
+  }
 }
 
 @MappableClass()

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/send_mode.dart';
+import 'package:localsend_app/pages/channel_messages_page.dart';
 import 'package:localsend_app/pages/channels_page.dart';
 import 'package:localsend_app/pages/device_details_page.dart';
 import 'package:localsend_app/pages/selected_files_page.dart';
@@ -13,6 +14,7 @@ import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
@@ -197,6 +199,7 @@ class SendTab extends StatelessWidget {
                     child: const Icon(Icons.favorite),
                   ),
                 ),
+                const _MessagesButton(),
                 const _ChannelsButton(),
                 _SendModeButton(
                   onSelect: (mode) async => vm.onTapSendMode(context, mode),
@@ -228,6 +231,9 @@ class SendTab extends StatelessWidget {
                           device: device,
                           isFavorite: favoriteEntry != null,
                           nameOverride: favoriteEntry?.alias,
+                          onMessageTap: device.signalingId != null
+                              ? () async => await showQuickSendTextDialog(context: context, ref: ref, target: device)
+                              : null,
                           onDetailsTap: () async => await context.push(() => DeviceDetailsPage(device: device)),
                           onTap: () async => await vm.onTapDevice(context, device),
                         ),
@@ -273,6 +279,42 @@ class SendTab extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _MessagesButton extends StatelessWidget {
+  const _MessagesButton();
+
+  @override
+  Widget build(BuildContext context) {
+    final unreadCount = context.ref.watch(
+      channelMessagesProvider.select((s) => s.unreadCount),
+    );
+    return Tooltip(
+      message: '消息与剪贴板',
+      child: CustomIconButton(
+        onPressed: () async => await context.push(() => const ChannelMessagesPage()),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            const Icon(Icons.chat_bubble_outline),
+            if (unreadCount > 0)
+              Positioned(
+                right: -2,
+                top: -2,
+                child: Container(
+                  width: 9,
+                  height: 9,
+                  decoration: const BoxDecoration(
+                    color: Colors.redAccent,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
