@@ -30,6 +30,105 @@ import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
+/// Reusable modal bottom sheet for configuring personal-channel clipboard sync.
+Future<void> showClipboardSyncSettingsSheet(BuildContext context) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheetContext) {
+      return Consumer(
+        builder: (context, ref) {
+          final msgState = ref.watch(channelMessagesProvider);
+          final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('剪贴板同步设置', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
+                  const RmsendStatusPill(
+                    label: '仅私人频道生效 · 共享频道与局域网绝不同步',
+                    color: Colors.teal,
+                    icon: Icons.shield_outlined,
+                  ),
+                  const SizedBox(height: 10),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('打开 / 切回应用时自动同步'),
+                    subtitle: const Text('推荐小米/安卓：零后台耗电，切回前台自动检查一次并推送'),
+                    value: syncOnResume,
+                    onChanged: (v) async {
+                      await ref.notifier(syncClipboardOnResumeProvider).setEnabled(v);
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('持续定时监听剪贴板（每 1.2 秒）'),
+                    subtitle: const Text('默认关闭（关闭时不运行任何定时器）；仅在电脑需要实时推送时开启'),
+                    value: msgState.autoClipboardSyncEnabled,
+                    onChanged: (v) async {
+                      await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoClipboardSyncAction(v));
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('自动写入收到的私人剪贴板'),
+                    subtitle: const Text('实时收到私人频道剪贴板更新时自动写入系统剪贴板 / 输入法'),
+                    value: msgState.autoCopyIncomingClipboard,
+                    onChanged: (v) async {
+                      await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoCopyIncomingClipboardAction(v));
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          final data = await Clipboard.getData(Clipboard.kTextPlain);
+                          final text = data?.text;
+                          if (text == null || text.trim().isEmpty) {
+                            if (context.mounted) {
+                              context.showSnackBar('本机剪贴板为空');
+                            }
+                            return;
+                          }
+                          ref.read(clipboardSyncProvider).markLocalClipboardKnown(text);
+                          final count = await pushClipboardToPersonalChannels(ref: ref, text: text);
+                          if (context.mounted) {
+                            context.showSnackBar(count > 0 ? '已推送到 $count 个私人频道' : '当前没有已连接的私人频道');
+                          }
+                        },
+                        icon: const Icon(Icons.upload_outlined, size: 18),
+                        label: const Text('立即推送本机剪贴板'),
+                      ),
+                      if (defaultTargetPlatform == TargetPlatform.android)
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            final granted = await android_channel.requestNotificationPermissionAndroid();
+                            if (context.mounted) {
+                              context.showSnackBar(granted ? '已开启通知栏一键复制' : '未授予通知权限');
+                            }
+                          },
+                          icon: const Icon(Icons.notifications_outlined, size: 18),
+                          label: const Text('开启通知一键复制'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
 class _ChatRoom {
   final String id;
   final String name;
@@ -409,101 +508,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
   }
 
   Future<void> _openClipboardSettings() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) {
-        return Consumer(
-          builder: (context, ref) {
-            final msgState = ref.watch(channelMessagesProvider);
-            final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('剪贴板同步设置', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 6),
-                    const RmsendStatusPill(
-                      label: '仅私人频道生效 · 共享频道与局域网绝不同步',
-                      color: Colors.teal,
-                      icon: Icons.shield_outlined,
-                    ),
-                    const SizedBox(height: 10),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('打开 / 切回应用时自动同步'),
-                      subtitle: const Text('推荐小米/安卓：零后台耗电，切回前台自动检查一次并推送'),
-                      value: syncOnResume,
-                      onChanged: (v) async {
-                        await ref.notifier(syncClipboardOnResumeProvider).setEnabled(v);
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('持续定时监听剪贴板（每 1.2 秒）'),
-                      subtitle: const Text('默认关闭（关闭时不运行任何定时器）；仅在电脑需要实时推送时开启'),
-                      value: msgState.autoClipboardSyncEnabled,
-                      onChanged: (v) async {
-                        await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoClipboardSyncAction(v));
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('自动写入收到的私人剪贴板'),
-                      subtitle: const Text('实时收到私人频道剪贴板更新时自动写入系统剪贴板 / 输入法'),
-                      value: msgState.autoCopyIncomingClipboard,
-                      onChanged: (v) async {
-                        await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoCopyIncomingClipboardAction(v));
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: () async {
-                            final data = await Clipboard.getData(Clipboard.kTextPlain);
-                            final text = data?.text;
-                            if (text == null || text.trim().isEmpty) {
-                              if (context.mounted) {
-                                context.showSnackBar('本机剪贴板为空');
-                              }
-                              return;
-                            }
-                            ref.read(clipboardSyncProvider).markLocalClipboardKnown(text);
-                            final count = await pushClipboardToPersonalChannels(ref: ref, text: text);
-                            if (context.mounted) {
-                              context.showSnackBar(count > 0 ? '已推送到 $count 个私人频道' : '当前没有已连接的私人频道');
-                            }
-                          },
-                          icon: const Icon(Icons.upload_outlined, size: 18),
-                          label: const Text('立即推送本机剪贴板'),
-                        ),
-                        if (defaultTargetPlatform == TargetPlatform.android)
-                          OutlinedButton.icon(
-                            onPressed: () async {
-                              final granted = await android_channel.requestNotificationPermissionAndroid();
-                              if (context.mounted) {
-                                context.showSnackBar(granted ? '已开启通知栏一键复制' : '未授予通知权限');
-                              }
-                            },
-                            icon: const Icon(Icons.notifications_outlined, size: 18),
-                            label: const Text('开启通知一键复制'),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
+    await showClipboardSyncSettingsSheet(context);
   }
 
   void _confirmClearRoom(_ChatRoom room) {
@@ -620,11 +625,6 @@ class _ChatTabState extends State<ChatTab> with Refena {
               children: [
                 Expanded(
                   child: Text('聊天频道', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                ),
-                IconButton(
-                  tooltip: '剪贴板同步设置',
-                  icon: const Icon(Icons.content_paste_go_outlined, size: 20),
-                  onPressed: _openClipboardSettings,
                 ),
                 IconButton(
                   tooltip: '管理频道',
@@ -800,10 +800,24 @@ class _ChatTabState extends State<ChatTab> with Refena {
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: '剪贴板同步设置',
-                icon: const Icon(Icons.content_paste_go_outlined),
-                onPressed: _openClipboardSettings,
+              Consumer(
+                builder: (context, ref) {
+                  final autoPolling = ref.watch(channelMessagesProvider.select((s) => s.autoClipboardSyncEnabled));
+                  final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
+                  final active = autoPolling || syncOnResume;
+                  return Tooltip(
+                    message: '配置私人频道剪贴板自动同步、定时监听或手动推送',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: _openClipboardSettings,
+                      child: RmsendStatusPill(
+                        label: active ? '剪贴板同步 · 已开' : '剪贴板同步',
+                        color: active ? Colors.teal : Colors.grey,
+                        icon: Icons.content_paste_go_outlined,
+                      ),
+                    ),
+                  );
+                },
               ),
               if (messages.isNotEmpty)
                 IconButton(
@@ -879,9 +893,13 @@ class _ChatTabState extends State<ChatTab> with Refena {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          room.isLan ? '发送纯文本走 LocalSend v2 协议，兼容原版接收端；\n若对方未开启快速保存，对方会弹出确认框。' : '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n也可点击左下角回形针直接发送文件。',
+                          room.isLan
+                              ? '发送纯文本走 LocalSend v2 协议，兼容原版接收端；\n若对方未开启快速保存，对方会弹出确认框。'
+                              : room.isPersonal
+                              ? '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n点击右上角「剪贴板同步」可配置切回自动同步、定时监听或手动推送，\n剪贴板同步静默生效，不会在聊天框重复显示。'
+                              : '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n也可点击左下角回形针直接发送文件。',
                           textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                          style: const TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
                         ),
                       ],
                     ),

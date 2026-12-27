@@ -10,6 +10,7 @@ import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
+import 'package:localsend_app/pages/tabs/chat_tab.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
@@ -544,6 +545,13 @@ class SettingsTab extends StatelessWidget {
                   buttonLabel: '管理 (${ref.watch(channelsProvider).length})',
                   onTap: () {
                     ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels));
+                  },
+                ),
+                _ButtonEntry(
+                  label: '剪贴板同步（仅私人频道）',
+                  buttonLabel: '设置',
+                  onTap: () async {
+                    await showClipboardSyncSettingsSheet(context);
                   },
                 ),
                 _ButtonEntry(

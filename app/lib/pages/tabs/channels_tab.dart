@@ -324,6 +324,34 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
             ],
           ),
         ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (_isAndroid)
+              FilledButton.tonalIcon(
+                onPressed: openScanQrImport,
+                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                label: const Text('扫码添加'),
+              ),
+            FilledButton.tonalIcon(
+              onPressed: () => openAddOrEditDialog(),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('添加频道'),
+            ),
+            OutlinedButton.icon(
+              onPressed: openImportDialog,
+              icon: const Icon(Icons.link, size: 18),
+              label: const Text('导入链接'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () async => await context.push(() => const ServerSetupGuidePage()),
+              icon: const Icon(Icons.menu_book_outlined, size: 18),
+              label: const Text('部署教程'),
+            ),
+          ],
+        ),
         const SizedBox(height: 12),
         if (channels.isEmpty)
           RmsendSectionCard(
