@@ -44,7 +44,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1374796560;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1980384463;
 
 // Section: executor
 
@@ -185,7 +185,8 @@ fn wire__crate__api__webrtc__LsSignalingConnection_accept_offer_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LsSignalingConnection>,
             >>::sse_decode(&mut deserializer);
-            let api_stun_servers = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_ice_servers =
+                <Vec<crate::api::webrtc::IceServerConfig>>::sse_decode(&mut deserializer);
             let api_offer = <crate::api::webrtc::WsServerSdpMessage>::sse_decode(&mut deserializer);
             let api_private_key = <String>::sse_decode(&mut deserializer);
             let api_expecting_public_key =
@@ -214,7 +215,7 @@ fn wire__crate__api__webrtc__LsSignalingConnection_accept_offer_impl(
                         let api_that_guard = api_that_guard.unwrap();
                         let output_ok = crate::api::webrtc::LsSignalingConnection::accept_offer(
                             &*api_that_guard,
-                            api_stun_servers,
+                            api_ice_servers,
                             api_offer,
                             &api_private_key,
                             api_expecting_public_key,
@@ -254,7 +255,8 @@ fn wire__crate__api__webrtc__LsSignalingConnection_send_offer_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LsSignalingConnection>,
             >>::sse_decode(&mut deserializer);
-            let api_stun_servers = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_ice_servers =
+                <Vec<crate::api::webrtc::IceServerConfig>>::sse_decode(&mut deserializer);
             let api_target = <uuid::Uuid>::sse_decode(&mut deserializer);
             let api_private_key = <String>::sse_decode(&mut deserializer);
             let api_expecting_public_key =
@@ -284,12 +286,73 @@ fn wire__crate__api__webrtc__LsSignalingConnection_send_offer_impl(
                         let api_that_guard = api_that_guard.unwrap();
                         let output_ok = crate::api::webrtc::LsSignalingConnection::send_offer(
                             &*api_that_guard,
-                            api_stun_servers,
+                            api_ice_servers,
                             api_target,
                             &api_private_key,
                             api_expecting_public_key,
                             api_pin,
                             api_files,
+                        )
+                        .await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__webrtc__LsSignalingConnection_send_relay_text_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "LsSignalingConnection_send_relay_text",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LsSignalingConnection>,
+            >>::sse_decode(&mut deserializer);
+            let api_message =
+                <crate::api::webrtc::WsClientRelayTextMessage>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok = crate::api::webrtc::LsSignalingConnection::send_relay_text(
+                            &*api_that_guard,
+                            api_message,
                         )
                         .await?;
                         Ok(output_ok)
@@ -2886,6 +2949,36 @@ let api_on_connection = decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_
                     })().await)
                 } })
 }
+fn wire__crate__api__webrtc__connect_with_channel_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec,_,_,_>(flutter_rust_bridge::for_generated::TaskInfo{ debug_name: "connect_with_channel", port: Some(port_), mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal }, move || { 
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_sink = <StreamSink<crate::api::webrtc::WsServerMessage,flutter_rust_bridge::for_generated::SseCodec>>::sse_decode(&mut deserializer);
+let api_uri = <String>::sse_decode(&mut deserializer);
+let api_info = <crate::api::webrtc::ProposingClientInfo>::sse_decode(&mut deserializer);
+let api_private_key = <String>::sse_decode(&mut deserializer);
+let api_channel = <Option<crate::api::webrtc::ChannelAuth>>::sse_decode(&mut deserializer);
+let api_cancel_token = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RsCancellationToken>>>::sse_decode(&mut deserializer);
+let api_on_connection = decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLsSignalingConnection_Output_unit_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));deserializer.end(); move |context| async move {
+                    transform_result_sse::<_, ()>((move || async move {
+                        let mut api_cancel_token_guard = None;
+let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_cancel_token, 0, false)]);
+        for i in decode_indices_ {
+            match i {
+                0 => api_cancel_token_guard = Some(api_cancel_token.lockable_decode_async_ref().await),
+                _ => unreachable!(),
+            }
+        }
+        let api_cancel_token_guard = api_cancel_token_guard.unwrap();
+ let output_ok = Result::<_,()>::Ok({ crate::api::webrtc::connect_with_channel(api_sink, api_uri, api_info, api_private_key, api_channel, &*api_cancel_token_guard, api_on_connection).await; })?;   Ok(output_ok)
+                    })().await)
+                } })
+}
 fn wire__crate__api__cancel__create_cancellation_token_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2989,6 +3082,86 @@ fn wire__crate__api__stream__create_stream_impl(
         },
     )
 }
+fn wire__crate__api__crypto__decrypt_channel_text_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "decrypt_channel_text",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_e2e_key = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_channel_id = <String>::sse_decode(&mut deserializer);
+            let api_nonce = <String>::sse_decode(&mut deserializer);
+            let api_payload = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::crypto::decrypt_channel_text(
+                            api_e2e_key,
+                            api_channel_id,
+                            api_nonce,
+                            api_payload,
+                        )?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__crypto__derive_channel_keys_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "derive_channel_keys",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_channel_id = <String>::sse_decode(&mut deserializer);
+            let api_password = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Result::<_, ()>::Ok(crate::api::crypto::derive_channel_keys(
+                        api_channel_id,
+                        api_password,
+                    ))?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__logging__enable_debug_logging_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3016,6 +3189,47 @@ fn wire__crate__api__logging__enable_debug_logging_impl(
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
                         let output_ok = crate::api::logging::enable_debug_logging()?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__crypto__encrypt_channel_text_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "encrypt_channel_text",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_e2e_key = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_channel_id = <String>::sse_decode(&mut deserializer);
+            let api_plaintext = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::crypto::encrypt_channel_text(
+                            api_e2e_key,
+                            api_channel_id,
+                            api_plaintext,
+                        )?;
                         Ok(output_ok)
                     })(),
                 )
@@ -3432,6 +3646,12 @@ fn wire__crate__api__crypto__verify_cert_impl(
 #[allow(clippy::unnecessary_literal_unwrap)]
 const _: fn() = || {
     {
+        let ChannelAuth = None::<crate::api::webrtc::ChannelAuth>.unwrap();
+        let _: String = ChannelAuth.channel_id;
+        let _: Option<String> = ChannelAuth.auth_token;
+        let _: Option<String> = ChannelAuth.server_token;
+    }
+    {
         let ClientInfo = None::<crate::api::webrtc::ClientInfo>.unwrap();
         let _: uuid::Uuid = ClientInfo.id;
         let _: String = ClientInfo.alias;
@@ -3462,6 +3682,12 @@ const _: fn() = || {
         let FileMetadata = None::<crate::api::model::FileMetadata>.unwrap();
         let _: Option<String> = FileMetadata.modified;
         let _: Option<String> = FileMetadata.accessed;
+    }
+    {
+        let IceServerConfig = None::<crate::api::webrtc::IceServerConfig>.unwrap();
+        let _: Vec<String> = IceServerConfig.urls;
+        let _: Option<String> = IceServerConfig.username;
+        let _: Option<String> = IceServerConfig.credential;
     }
     {
         let PinConfig = None::<crate::api::webrtc::PinConfig>.unwrap();
@@ -3562,6 +3788,19 @@ const _: fn() = || {
         let _: Option<String> = WebPages.download_html;
         let _: Option<String> = WebPages.upload_html;
         let _: Option<String> = WebPages.error_403_html;
+    }
+    {
+        let WsClientRelayTextMessage =
+            None::<crate::api::webrtc::WsClientRelayTextMessage>.unwrap();
+        let _: uuid::Uuid = WsClientRelayTextMessage.message_id;
+        let _: Option<uuid::Uuid> = WsClientRelayTextMessage.target;
+        let _: Option<String> = WsClientRelayTextMessage.target_token;
+        let _: crate::api::webrtc::ChannelMessageKind = WsClientRelayTextMessage.kind;
+        let _: bool = WsClientRelayTextMessage.encrypted;
+        let _: String = WsClientRelayTextMessage.nonce;
+        let _: String = WsClientRelayTextMessage.payload;
+        let _: u64 = WsClientRelayTextMessage.created_at;
+        let _: bool = WsClientRelayTextMessage.store_offline;
     }
     match None::<crate::api::webrtc::WsServerMessage>.unwrap() {
         crate::api::webrtc::WsServerMessage::Hello { client, peers } => {
@@ -4070,6 +4309,20 @@ impl SseDecode for bool {
     }
 }
 
+impl SseDecode for crate::api::webrtc::ChannelAuth {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_channelId = <String>::sse_decode(deserializer);
+        let mut var_authToken = <Option<String>>::sse_decode(deserializer);
+        let mut var_serverToken = <Option<String>>::sse_decode(deserializer);
+        return crate::api::webrtc::ChannelAuth {
+            channel_id: var_channelId,
+            auth_token: var_authToken,
+            server_token: var_serverToken,
+        };
+    }
+}
+
 impl SseDecode for crate::api::webrtc::ChannelMessageKind {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4195,6 +4448,20 @@ impl SseDecode for i32 {
     }
 }
 
+impl SseDecode for crate::api::webrtc::IceServerConfig {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_urls = <Vec<String>>::sse_decode(deserializer);
+        let mut var_username = <Option<String>>::sse_decode(deserializer);
+        let mut var_credential = <Option<String>>::sse_decode(deserializer);
+        return crate::api::webrtc::IceServerConfig {
+            urls: var_urls,
+            username: var_username,
+            credential: var_credential,
+        };
+    }
+}
+
 impl SseDecode for isize {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4245,6 +4512,20 @@ impl SseDecode for Vec<crate::api::model::FileDto> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::model::FileDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::webrtc::IceServerConfig> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::webrtc::IceServerConfig>::sse_decode(
+                deserializer,
+            ));
         }
         return ans_;
     }
@@ -4353,11 +4634,33 @@ impl SseDecode for Option<String> {
     }
 }
 
+impl SseDecode for Option<uuid::Uuid> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<uuid::Uuid>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<Dart2RustStreamReceiver> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<Dart2RustStreamReceiver>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::webrtc::ChannelAuth> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::webrtc::ChannelAuth>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -4548,11 +4851,13 @@ impl SseDecode for crate::api::webrtc::ProposingClientInfo {
         let mut var_version = <String>::sse_decode(deserializer);
         let mut var_deviceModel = <Option<String>>::sse_decode(deserializer);
         let mut var_deviceType = <Option<crate::api::model::DeviceType>>::sse_decode(deserializer);
+        let mut var_token = <Option<String>>::sse_decode(deserializer);
         return crate::api::webrtc::ProposingClientInfo {
             alias: var_alias,
             version: var_version,
             device_model: var_deviceModel,
             device_type: var_deviceType,
+            token: var_token,
         };
     }
 }
@@ -4678,6 +4983,18 @@ impl SseDecode for crate::api::http::ResultWithPublicKeyRegisterResponseDto {
     }
 }
 
+impl SseDecode for crate::api::crypto::RsChannelKeys {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_authToken = <String>::sse_decode(deserializer);
+        let mut var_e2EKey = <Vec<u8>>::sse_decode(deserializer);
+        return crate::api::crypto::RsChannelKeys {
+            auth_token: var_authToken,
+            e2e_key: var_e2EKey,
+        };
+    }
+}
+
 impl SseDecode for crate::api::discovery::RsDeviceChannel {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4794,6 +5111,18 @@ impl SseDecode for crate::api::discovery::RsDiscoveryEvent {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseDecode for crate::api::crypto::RsEncryptedText {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_nonce = <String>::sse_decode(deserializer);
+        let mut var_payload = <String>::sse_decode(deserializer);
+        return crate::api::crypto::RsEncryptedText {
+            nonce: var_nonce,
+            payload: var_payload,
+        };
     }
 }
 
@@ -5261,6 +5590,32 @@ impl SseDecode for crate::api::server::WebParams {
     }
 }
 
+impl SseDecode for crate::api::webrtc::WsClientRelayTextMessage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_messageId = <uuid::Uuid>::sse_decode(deserializer);
+        let mut var_target = <Option<uuid::Uuid>>::sse_decode(deserializer);
+        let mut var_targetToken = <Option<String>>::sse_decode(deserializer);
+        let mut var_kind = <crate::api::webrtc::ChannelMessageKind>::sse_decode(deserializer);
+        let mut var_encrypted = <bool>::sse_decode(deserializer);
+        let mut var_nonce = <String>::sse_decode(deserializer);
+        let mut var_payload = <String>::sse_decode(deserializer);
+        let mut var_createdAt = <u64>::sse_decode(deserializer);
+        let mut var_storeOffline = <bool>::sse_decode(deserializer);
+        return crate::api::webrtc::WsClientRelayTextMessage {
+            message_id: var_messageId,
+            target: var_target,
+            target_token: var_targetToken,
+            kind: var_kind,
+            encrypted: var_encrypted,
+            nonce: var_nonce,
+            payload: var_payload,
+            created_at: var_createdAt,
+            store_offline: var_storeOffline,
+        };
+    }
+}
+
 impl SseDecode for crate::api::webrtc::WsServerMessage {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5379,227 +5734,243 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        5 => wire__crate__api__webrtc__LsSignalingConnection_update_info_impl(
+        5 => wire__crate__api__webrtc__LsSignalingConnection_send_relay_text_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        7 => wire__crate__api__discovery__RsDiscovery_announce_impl(
+        6 => wire__crate__api__webrtc__LsSignalingConnection_update_info_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        8 => wire__crate__api__discovery__RsDiscovery_device_logs_impl(
+        8 => wire__crate__api__discovery__RsDiscovery_announce_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        9 => wire__crate__api__discovery__RsDiscovery_discover_staged_impl(
+        9 => wire__crate__api__discovery__RsDiscovery_device_logs_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        10 => {
+        10 => wire__crate__api__discovery__RsDiscovery_discover_staged_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        11 => {
             wire__crate__api__discovery__RsDiscovery_listen_impl(port, ptr, rust_vec_len, data_len)
         }
-        11 => wire__crate__api__discovery__RsDiscovery_multicast_error_impl(
+        12 => wire__crate__api__discovery__RsDiscovery_multicast_error_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        12 => wire__crate__api__discovery__RsDiscovery_observe_inbound_impl(
+        13 => wire__crate__api__discovery__RsDiscovery_observe_inbound_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        13 => wire__crate__api__discovery__RsDiscovery_report_outbound_impl(
+        14 => wire__crate__api__discovery__RsDiscovery_report_outbound_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        14 => wire__crate__api__discovery__RsDiscovery_scan_subnet_impl(
+        15 => wire__crate__api__discovery__RsDiscovery_scan_subnet_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        15 => wire__crate__api__discovery__RsDiscovery_set_answer_announcements_impl(
+        16 => wire__crate__api__discovery__RsDiscovery_set_answer_announcements_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        16 => wire__crate__api__discovery__RsDiscovery_stop_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__http__RsHttpClient_cancel_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__http__RsHttpClient_prepare_upload_impl(
+        17 => wire__crate__api__discovery__RsDiscovery_stop_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__http__RsHttpClient_cancel_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__http__RsHttpClient_prepare_upload_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        19 => wire__crate__api__http__RsHttpClient_register_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__http__RsHttpClient_upload_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__server__RsHttpServer_cancel_session_impl(
+        20 => wire__crate__api__http__RsHttpClient_register_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__http__RsHttpClient_upload_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__server__RsHttpServer_cancel_session_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        22 => wire__crate__api__server__RsHttpServer_fail_file_download_impl(
+        23 => wire__crate__api__server__RsHttpServer_fail_file_download_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        23 => wire__crate__api__server__RsHttpServer_fail_file_upload_impl(
+        24 => wire__crate__api__server__RsHttpServer_fail_file_upload_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        24 => wire__crate__api__server__RsHttpServer_listen_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__server__RsHttpServer_respond_file_download_impl(
+        25 => wire__crate__api__server__RsHttpServer_listen_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__server__RsHttpServer_respond_file_download_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        26 => wire__crate__api__server__RsHttpServer_respond_file_upload_impl(
+        27 => wire__crate__api__server__RsHttpServer_respond_file_upload_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        27 => wire__crate__api__server__RsHttpServer_respond_prepare_download_impl(
+        28 => wire__crate__api__server__RsHttpServer_respond_prepare_download_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        28 => wire__crate__api__server__RsHttpServer_respond_prepare_upload_impl(
+        29 => wire__crate__api__server__RsHttpServer_respond_prepare_upload_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        29 => wire__crate__api__server__RsHttpServer_stop_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__webrtc__RtcFileReceiver_get_file_id_impl(
+        30 => wire__crate__api__server__RsHttpServer_stop_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__webrtc__RtcFileReceiver_get_file_id_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        31 => wire__crate__api__webrtc__RtcFileReceiver_receive_impl(
+        32 => wire__crate__api__webrtc__RtcFileReceiver_receive_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        32 => wire__crate__api__webrtc__RtcFileSender_send_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__webrtc__RtcReceiveController_decline_impl(
+        33 => wire__crate__api__webrtc__RtcFileSender_send_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__webrtc__RtcReceiveController_decline_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        34 => wire__crate__api__webrtc__RtcReceiveController_listen_error_impl(
+        35 => wire__crate__api__webrtc__RtcReceiveController_listen_error_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        35 => wire__crate__api__webrtc__RtcReceiveController_listen_files_impl(
+        36 => wire__crate__api__webrtc__RtcReceiveController_listen_files_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        36 => wire__crate__api__webrtc__RtcReceiveController_listen_receiving_impl(
+        37 => wire__crate__api__webrtc__RtcReceiveController_listen_receiving_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__api__webrtc__RtcReceiveController_listen_status_impl(
+        38 => wire__crate__api__webrtc__RtcReceiveController_listen_status_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        38 => wire__crate__api__webrtc__RtcReceiveController_send_file_status_impl(
+        39 => wire__crate__api__webrtc__RtcReceiveController_send_file_status_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        39 => wire__crate__api__webrtc__RtcReceiveController_send_pin_impl(
+        40 => wire__crate__api__webrtc__RtcReceiveController_send_pin_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        40 => wire__crate__api__webrtc__RtcReceiveController_send_selection_impl(
+        41 => wire__crate__api__webrtc__RtcReceiveController_send_selection_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        41 => wire__crate__api__webrtc__RtcSendController_listen_error_impl(
+        42 => wire__crate__api__webrtc__RtcSendController_listen_error_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        42 => wire__crate__api__webrtc__RtcSendController_listen_selected_files_impl(
+        43 => wire__crate__api__webrtc__RtcSendController_listen_selected_files_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        43 => wire__crate__api__webrtc__RtcSendController_listen_status_impl(
+        44 => wire__crate__api__webrtc__RtcSendController_listen_status_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        44 => wire__crate__api__webrtc__RtcSendController_send_file_impl(
+        45 => wire__crate__api__webrtc__RtcSendController_send_file_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        45 => wire__crate__api__webrtc__RtcSendController_send_pin_impl(
+        46 => wire__crate__api__webrtc__RtcSendController_send_pin_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        46 => wire__crate__api__webrtc__connect_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__stream__create_stream_impl(port, ptr, rust_vec_len, data_len),
-        50 => {
+        47 => wire__crate__api__webrtc__connect_impl(port, ptr, rust_vec_len, data_len),
+        48 => {
+            wire__crate__api__webrtc__connect_with_channel_impl(port, ptr, rust_vec_len, data_len)
+        }
+        51 => wire__crate__api__stream__create_stream_impl(port, ptr, rust_vec_len, data_len),
+        52 => {
+            wire__crate__api__crypto__decrypt_channel_text_impl(port, ptr, rust_vec_len, data_len)
+        }
+        53 => wire__crate__api__crypto__derive_channel_keys_impl(port, ptr, rust_vec_len, data_len),
+        54 => {
             wire__crate__api__logging__enable_debug_logging_impl(port, ptr, rust_vec_len, data_len)
         }
-        51 => wire__crate__api__crypto__generate_key_pair_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__crypto__generate_security_context_impl(
+        55 => {
+            wire__crate__api__crypto__encrypt_channel_text_impl(port, ptr, rust_vec_len, data_len)
+        }
+        56 => wire__crate__api__crypto__generate_key_pair_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__crypto__generate_security_context_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        53 => wire__crate__api__crypto__hash_file_impl(port, ptr, rust_vec_len, data_len),
-        55 => {
+        58 => wire__crate__api__crypto__hash_file_impl(port, ptr, rust_vec_len, data_len),
+        60 => {
             wire__crate__api__metadata__read_file_metadata_impl(port, ptr, rust_vec_len, data_len)
         }
-        57 => wire__crate__api__discovery__start_discovery_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__server__start_server_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__crypto__verify_cert_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__discovery__start_discovery_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__server__start_server_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__crypto__verify_cert_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5613,11 +5984,11 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         2 => wire__crate__api__stream__Dart2RustStreamSink_close_impl(ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__cancel__RsCancellationToken_cancel_impl(ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__cancel__create_cancellation_token_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__http__create_client_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__filename__is_valid_file_name_impl(ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__filename__sanitize_file_name_impl(ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__cancel__RsCancellationToken_cancel_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__cancel__create_cancellation_token_impl(ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__http__create_client_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__filename__is_valid_file_name_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__filename__sanitize_file_name_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5809,6 +6180,28 @@ impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<RsHttpServer>> for RsHttpServe
 }
 
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::ChannelAuth> {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.0.channel_id.into_into_dart().into_dart(),
+            self.0.auth_token.into_into_dart().into_dart(),
+            self.0.server_token.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for FrbWrapper<crate::api::webrtc::ChannelAuth>
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<crate::api::webrtc::ChannelAuth>>
+    for crate::api::webrtc::ChannelAuth
+{
+    fn into_into_dart(self) -> FrbWrapper<crate::api::webrtc::ChannelAuth> {
+        self.into()
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::ChannelMessageKind> {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self.0 {
@@ -5971,6 +6364,28 @@ impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<crate::api::model::FileMetadat
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::IceServerConfig> {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.0.urls.into_into_dart().into_dart(),
+            self.0.username.into_into_dart().into_dart(),
+            self.0.credential.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for FrbWrapper<crate::api::webrtc::IceServerConfig>
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<crate::api::webrtc::IceServerConfig>>
+    for crate::api::webrtc::IceServerConfig
+{
+    fn into_into_dart(self) -> FrbWrapper<crate::api::webrtc::IceServerConfig> {
+        self.into()
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::crypto::KeyPair {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -6101,6 +6516,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::webrtc::ProposingClientInfo {
             self.version.into_into_dart().into_dart(),
             self.device_model.into_into_dart().into_dart(),
             self.device_type.into_into_dart().into_dart(),
+            self.token.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6239,6 +6655,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::http::ResultWithPublicKeyRegi
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::crypto::RsChannelKeys {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.auth_token.into_into_dart().into_dart(),
+            self.e2e_key.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::crypto::RsChannelKeys
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::crypto::RsChannelKeys>
+    for crate::api::crypto::RsChannelKeys
+{
+    fn into_into_dart(self) -> crate::api::crypto::RsChannelKeys {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::discovery::RsDeviceChannel {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -6372,6 +6809,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::discovery::RsDiscoveryEvent>
     for crate::api::discovery::RsDiscoveryEvent
 {
     fn into_into_dart(self) -> crate::api::discovery::RsDiscoveryEvent {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::crypto::RsEncryptedText {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.nonce.into_into_dart().into_dart(),
+            self.payload.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::crypto::RsEncryptedText
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::crypto::RsEncryptedText>
+    for crate::api::crypto::RsEncryptedText
+{
+    fn into_into_dart(self) -> crate::api::crypto::RsEncryptedText {
         self
     }
 }
@@ -6876,6 +7334,34 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::server::WebParams>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::WsClientRelayTextMessage> {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.0.message_id.into_into_dart().into_dart(),
+            self.0.target.into_into_dart().into_dart(),
+            self.0.target_token.into_into_dart().into_dart(),
+            self.0.kind.into_into_dart().into_dart(),
+            self.0.encrypted.into_into_dart().into_dart(),
+            self.0.nonce.into_into_dart().into_dart(),
+            self.0.payload.into_into_dart().into_dart(),
+            self.0.created_at.into_into_dart().into_dart(),
+            self.0.store_offline.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for FrbWrapper<crate::api::webrtc::WsClientRelayTextMessage>
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<crate::api::webrtc::WsClientRelayTextMessage>>
+    for crate::api::webrtc::WsClientRelayTextMessage
+{
+    fn into_into_dart(self) -> FrbWrapper<crate::api::webrtc::WsClientRelayTextMessage> {
+        self.into()
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::webrtc::WsServerMessage> {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self.0 {
@@ -7342,6 +7828,15 @@ impl SseEncode for bool {
     }
 }
 
+impl SseEncode for crate::api::webrtc::ChannelAuth {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.channel_id, serializer);
+        <Option<String>>::sse_encode(self.auth_token, serializer);
+        <Option<String>>::sse_encode(self.server_token, serializer);
+    }
+}
+
 impl SseEncode for crate::api::webrtc::ChannelMessageKind {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7443,6 +7938,15 @@ impl SseEncode for i32 {
     }
 }
 
+impl SseEncode for crate::api::webrtc::IceServerConfig {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<String>>::sse_encode(self.urls, serializer);
+        <Option<String>>::sse_encode(self.username, serializer);
+        <Option<String>>::sse_encode(self.credential, serializer);
+    }
+}
+
 impl SseEncode for isize {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7487,6 +7991,16 @@ impl SseEncode for Vec<crate::api::model::FileDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::model::FileDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::webrtc::IceServerConfig> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::webrtc::IceServerConfig>::sse_encode(item, serializer);
         }
     }
 }
@@ -7577,12 +8091,32 @@ impl SseEncode for Option<String> {
     }
 }
 
+impl SseEncode for Option<uuid::Uuid> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <uuid::Uuid>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<Dart2RustStreamReceiver> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <Dart2RustStreamReceiver>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::webrtc::ChannelAuth> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::webrtc::ChannelAuth>::sse_encode(value, serializer);
         }
     }
 }
@@ -7741,6 +8275,7 @@ impl SseEncode for crate::api::webrtc::ProposingClientInfo {
         <String>::sse_encode(self.version, serializer);
         <Option<String>>::sse_encode(self.device_model, serializer);
         <Option<crate::api::model::DeviceType>>::sse_encode(self.device_type, serializer);
+        <Option<String>>::sse_encode(self.token, serializer);
     }
 }
 
@@ -7833,6 +8368,14 @@ impl SseEncode for crate::api::http::ResultWithPublicKeyRegisterResponseDto {
     }
 }
 
+impl SseEncode for crate::api::crypto::RsChannelKeys {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.auth_token, serializer);
+        <Vec<u8>>::sse_encode(self.e2e_key, serializer);
+    }
+}
+
 impl SseEncode for crate::api::discovery::RsDeviceChannel {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7910,6 +8453,14 @@ impl SseEncode for crate::api::discovery::RsDiscoveryEvent {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseEncode for crate::api::crypto::RsEncryptedText {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.nonce, serializer);
+        <String>::sse_encode(self.payload, serializer);
     }
 }
 
@@ -8298,6 +8849,21 @@ impl SseEncode for crate::api::server::WebParams {
         <crate::api::server::WebMode>::sse_encode(self.mode, serializer);
         <crate::api::server::WebI18n>::sse_encode(self.i18n, serializer);
         <crate::api::server::WebPages>::sse_encode(self.pages, serializer);
+    }
+}
+
+impl SseEncode for crate::api::webrtc::WsClientRelayTextMessage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <uuid::Uuid>::sse_encode(self.message_id, serializer);
+        <Option<uuid::Uuid>>::sse_encode(self.target, serializer);
+        <Option<String>>::sse_encode(self.target_token, serializer);
+        <crate::api::webrtc::ChannelMessageKind>::sse_encode(self.kind, serializer);
+        <bool>::sse_encode(self.encrypted, serializer);
+        <String>::sse_encode(self.nonce, serializer);
+        <String>::sse_encode(self.payload, serializer);
+        <u64>::sse_encode(self.created_at, serializer);
+        <bool>::sse_encode(self.store_offline, serializer);
     }
 }
 

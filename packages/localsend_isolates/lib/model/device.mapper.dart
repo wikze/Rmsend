@@ -349,14 +349,43 @@ class SignalingChannelMapper extends ClassMapperBase<SignalingChannel> {
     'signalingServer',
     _$signalingServer,
   );
+  static String _$channelConfigId(SignalingChannel v) => v.channelConfigId;
+  static const Field<SignalingChannel, String> _f$channelConfigId = Field(
+    'channelConfigId',
+    _$channelConfigId,
+    opt: true,
+    def: '',
+  );
+  static String _$channelName(SignalingChannel v) => v.channelName;
+  static const Field<SignalingChannel, String> _f$channelName = Field(
+    'channelName',
+    _$channelName,
+    opt: true,
+    def: '',
+  );
+  static bool _$isPersonal(SignalingChannel v) => v.isPersonal;
+  static const Field<SignalingChannel, bool> _f$isPersonal = Field(
+    'isPersonal',
+    _$isPersonal,
+    opt: true,
+    def: false,
+  );
 
   @override
   final MappableFields<SignalingChannel> fields = const {
     #signalingServer: _f$signalingServer,
+    #channelConfigId: _f$channelConfigId,
+    #channelName: _f$channelName,
+    #isPersonal: _f$isPersonal,
   };
 
   static SignalingChannel _instantiate(DecodingData data) {
-    return SignalingChannel(signalingServer: data.dec(_f$signalingServer));
+    return SignalingChannel(
+      signalingServer: data.dec(_f$signalingServer),
+      channelConfigId: data.dec(_f$channelConfigId),
+      channelName: data.dec(_f$channelName),
+      isPersonal: data.dec(_f$isPersonal),
+    );
   }
 
   @override
@@ -422,7 +451,12 @@ extension SignalingChannelValueCopy<$R, $Out>
 abstract class SignalingChannelCopyWith<$R, $In extends SignalingChannel, $Out>
     implements DeviceChannelCopyWith<$R, $In, $Out> {
   @override
-  $R call({String? signalingServer});
+  $R call({
+    String? signalingServer,
+    String? channelConfigId,
+    String? channelName,
+    bool? isPersonal,
+  });
   SignalingChannelCopyWith<$R2, $In, $Out2> $chain<$R2, $Out2>(
     Then<$Out2, $R2> t,
   );
@@ -437,14 +471,25 @@ class _SignalingChannelCopyWithImpl<$R, $Out>
   late final ClassMapperBase<SignalingChannel> $mapper =
       SignalingChannelMapper.ensureInitialized();
   @override
-  $R call({String? signalingServer}) => $apply(
+  $R call({
+    String? signalingServer,
+    String? channelConfigId,
+    String? channelName,
+    bool? isPersonal,
+  }) => $apply(
     FieldCopyWithData({
       if (signalingServer != null) #signalingServer: signalingServer,
+      if (channelConfigId != null) #channelConfigId: channelConfigId,
+      if (channelName != null) #channelName: channelName,
+      if (isPersonal != null) #isPersonal: isPersonal,
     }),
   );
   @override
   SignalingChannel $make(CopyWithData data) => SignalingChannel(
     signalingServer: data.get(#signalingServer, or: $value.signalingServer),
+    channelConfigId: data.get(#channelConfigId, or: $value.channelConfigId),
+    channelName: data.get(#channelName, or: $value.channelName),
+    isPersonal: data.get(#isPersonal, or: $value.isPersonal),
   );
 
   @override

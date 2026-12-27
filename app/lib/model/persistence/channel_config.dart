@@ -1,0 +1,157 @@
+import 'dart:convert';
+
+import 'package:dart_mappable/dart_mappable.dart';
+import 'package:localsend_isolates/rust/api/webrtc.dart';
+import 'package:uuid/uuid.dart';
+
+part 'channel_config.mapper.dart';
+
+const defaultStunServers = ['stun:stun.miwifi.com:3478', 'stun:stun.l.google.com:19302'];
+final _channelIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
+/// Persisted configuration for a single signaling / relay channel.
+@MappableClass()
+class ChannelConfig with ChannelConfigMappable {
+  final String id;
+  final String name;
+  final String serverUrl;
+  final String channelId;
+  final String password;
+  final String serverToken;
+  final bool isPersonal;
+  final bool enabled;
+  final List<String> stunServers;
+  final String turnUrl;
+  final String turnUsername;
+  final String turnCredential;
+
+  const ChannelConfig({
+    required this.id,
+    required this.name,
+    required this.serverUrl,
+    required this.channelId,
+    this.password = '',
+    this.serverToken = '',
+    this.isPersonal = false,
+    this.enabled = true,
+    this.stunServers = defaultStunServers,
+    this.turnUrl = '',
+    this.turnUsername = '',
+    this.turnCredential = '',
+  });
+
+  static bool isValidChannelId(String id) => _channelIdPattern.hasMatch(id.trim());
+
+  static bool isValidServerUrl(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return false;
+    return (uri.scheme == 'ws' || uri.scheme == 'wss') && uri.host.isNotEmpty;
+  }
+
+  /// Generates a shareable `rmsend://channel?d=...` URI.
+  ///
+  /// [includePersonalFlag] defaults to false in the share UI so exporting a
+  /// channel for friends never grants automatic clipboard sync permissions.
+  String toShareUri({required bool includePersonalFlag}) {
+    final payload = <String, dynamic>{
+      'name': name,
+      'serverUrl': serverUrl.trim(),
+      'channelId': channelId.trim(),
+      'password': password,
+      'serverToken': serverToken,
+      'isPersonal': includePersonalFlag ? isPersonal : false,
+      'stunServers': stunServers.map((e) => e.trim()).where((e) => e.isNotEmpty).toList(),
+      'turnUrl': turnUrl.trim(),
+      'turnUsername': turnUsername,
+      'turnCredential': turnCredential,
+    };
+    final encoded = base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
+    return 'rmsend://channel?d=$encoded';
+  }
+
+  static ChannelConfig? tryParseShareUri(String raw) {
+    final trimmed = raw.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.scheme != 'rmsend' || uri.host != 'channel') {
+      return null;
+    }
+    final encoded = uri.queryParameters['d'];
+    if (encoded == null || encoded.isEmpty) {
+      return null;
+    }
+
+    try {
+      final padded = base64Url.normalize(encoded);
+      final decoded = utf8.decode(base64Url.decode(padded));
+      final map = jsonDecode(decoded);
+      if (map is! Map<String, dynamic>) {
+        return null;
+      }
+
+      final serverUrl = (map['serverUrl'] as String?)?.trim() ?? '';
+      final channelId = (map['channelId'] as String?)?.trim() ?? '';
+      if (!isValidServerUrl(serverUrl) || !isValidChannelId(channelId)) {
+        return null;
+      }
+
+      final rawStun = map['stunServers'];
+      final stunList = rawStun is List
+          ? rawStun.whereType<String>().map((e) => e.trim()).where((e) => e.isNotEmpty).toList()
+          : List<String>.from(defaultStunServers);
+
+      final name = (map['name'] as String?)?.trim();
+      return ChannelConfig(
+        id: const Uuid().v4(),
+        name: (name != null && name.isNotEmpty) ? name : channelId,
+        serverUrl: serverUrl,
+        channelId: channelId,
+        password: (map['password'] as String?) ?? '',
+        serverToken: (map['serverToken'] as String?) ?? '',
+        isPersonal: map['isPersonal'] == true,
+        enabled: true,
+        stunServers: stunList.isNotEmpty ? stunList : List<String>.from(defaultStunServers),
+        turnUrl: (map['turnUrl'] as String?)?.trim() ?? '',
+        turnUsername: (map['turnUsername'] as String?) ?? '',
+        turnCredential: (map['turnCredential'] as String?) ?? '',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Builds ICE server configs for WebRTC (STUN first, optional TURN relay fallback).
+  List<IceServerConfig> toIceServers() {
+    final result = <IceServerConfig>[];
+    final stuns = stunServers.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (stuns.isNotEmpty) {
+      result.add(IceServerConfig(urls: stuns));
+    }
+    final turn = turnUrl.trim();
+    if (turn.isNotEmpty) {
+      result.add(
+        IceServerConfig(
+          urls: [turn],
+          username: turnUsername.isNotEmpty ? turnUsername : null,
+          credential: turnCredential.isNotEmpty ? turnCredential : null,
+        ),
+      );
+    }
+    return result;
+  }
+
+  /// A signature covering connection-relevant fields; when this changes,
+  /// the signaling manager restarts the channel connection.
+  String get connectionSignature => jsonEncode([
+    serverUrl.trim(),
+    channelId.trim(),
+    password,
+    serverToken,
+    enabled,
+    isPersonal,
+    name,
+    stunServers,
+    turnUrl.trim(),
+    turnUsername,
+    turnCredential,
+  ]);
+}

@@ -178,9 +178,29 @@ pub struct PinConfig {
 
 const CHANNEL_LABEL: &str = "data";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    pub username: Option<String>,
+    pub credential: Option<String>,
+}
+
+fn to_rtc_ice_servers(ice_servers: Vec<IceServerConfig>) -> Vec<RTCIceServer> {
+    ice_servers
+        .into_iter()
+        .filter(|cfg| !cfg.urls.is_empty())
+        .map(|cfg| RTCIceServer {
+            urls: cfg.urls,
+            username: cfg.username.unwrap_or_default(),
+            credential: cfg.credential.unwrap_or_default(),
+            ..Default::default()
+        })
+        .collect()
+}
+
 pub async fn send_offer(
     signaling: &ManagedSignalingConnection,
-    stun_servers: Vec<String>,
+    ice_servers: Vec<IceServerConfig>,
     target_id: Uuid,
     signing_key: SigningTokenKey,
     expecting_public_key: Option<Box<dyn VerifyingTokenKey + Send>>,
@@ -193,7 +213,7 @@ pub async fn send_offer(
     pair_tx: oneshot::Sender<oneshot::Sender<bool>>,
     mut sending_rx: mpsc::Receiver<RTCFile>,
 ) -> Result<()> {
-    let (peer_connection, mut done_rx) = create_peer_connection(stun_servers).await?;
+    let (peer_connection, mut done_rx) = create_peer_connection(ice_servers).await?;
 
     let data_channel = peer_connection
         .create_data_channel(
@@ -628,7 +648,7 @@ pub async fn send_offer(
 
 pub async fn accept_offer(
     signaling: &ManagedSignalingConnection,
-    stun_servers: Vec<String>,
+    ice_servers: Vec<IceServerConfig>,
     offer: &WsServerSdpMessage,
     signing_key: SigningTokenKey,
     expecting_public_key: Option<Box<dyn VerifyingTokenKey + Send>>,
@@ -641,7 +661,7 @@ pub async fn accept_offer(
     receiving_tx: mpsc::Sender<RTCFile>,
     mut user_error_tx: mpsc::Receiver<RTCSendFileResponse>,
 ) -> Result<()> {
-    let (peer_connection, mut done_rx) = create_peer_connection(stun_servers).await?;
+    let (peer_connection, mut done_rx) = create_peer_connection(ice_servers).await?;
 
     let (data_channel_tx, mut data_channel_rx) = mpsc::channel::<Arc<RTCDataChannel>>(1);
 
@@ -1071,15 +1091,12 @@ pub async fn accept_offer(
 }
 
 async fn create_peer_connection(
-    stun: Vec<String>,
+    ice_servers: Vec<IceServerConfig>,
 ) -> Result<(Arc<RTCPeerConnection>, mpsc::Receiver<()>)> {
     let api = APIBuilder::new().build();
 
     let config = RTCConfiguration {
-        ice_servers: vec![RTCIceServer {
-            urls: stun,
-            ..Default::default()
-        }],
+        ice_servers: to_rtc_ice_servers(ice_servers),
         ..Default::default()
     };
 
@@ -1372,6 +1389,35 @@ fn to_receive_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_to_rtc_ice_servers_stun_and_turn() {
+        let converted = to_rtc_ice_servers(vec![
+            IceServerConfig {
+                urls: vec!["stun:stun.l.google.com:19302".to_string()],
+                username: None,
+                credential: None,
+            },
+            IceServerConfig {
+                urls: vec!["turn:turn.example.com:3478".to_string()],
+                username: Some("rmsend".to_string()),
+                credential: Some("secret".to_string()),
+            },
+            IceServerConfig {
+                urls: vec![],
+                username: None,
+                credential: None,
+            },
+        ]);
+
+        assert_eq!(converted.len(), 2);
+        assert_eq!(converted[0].urls, vec!["stun:stun.l.google.com:19302"]);
+        assert_eq!(converted[0].username, "");
+        assert_eq!(converted[0].credential, "");
+        assert_eq!(converted[1].urls, vec!["turn:turn.example.com:3478"]);
+        assert_eq!(converted[1].username, "rmsend");
+        assert_eq!(converted[1].credential, "secret");
+    }
 
     #[tokio::test]
     async fn test_process_in_chunks() {

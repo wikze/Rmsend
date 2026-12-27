@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/send_mode.dart';
+import 'package:localsend_app/pages/channels_page.dart';
 import 'package:localsend_app/pages/device_details_page.dart';
 import 'package:localsend_app/pages/selected_files_page.dart';
 import 'package:localsend_app/pages/tabs/send_tab_vm.dart';
@@ -12,6 +13,7 @@ import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/favorites.dart';
@@ -195,6 +197,7 @@ class SendTab extends StatelessWidget {
                     child: const Icon(Icons.favorite),
                   ),
                 ),
+                const _ChannelsButton(),
                 _SendModeButton(
                   onSelect: (mode) async => vm.onTapSendMode(context, mode),
                 ),
@@ -213,7 +216,7 @@ class SendTab extends StatelessWidget {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
                 child: Hero(
-                  tag: 'device-${device.ip}',
+                  tag: 'device-${device.ip ?? device.signalingId ?? device.fingerprint}',
                   child: vm.sendMode == SendMode.multiple
                       ? _MultiSendDeviceListTile(
                           device: device,
@@ -270,6 +273,42 @@ class SendTab extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _ChannelsButton extends StatelessWidget {
+  const _ChannelsButton();
+
+  @override
+  Widget build(BuildContext context) {
+    final anyConnected = context.ref.watch(
+      signalingProvider.select((s) => s.statuses.values.any((st) => st.phase == ChannelConnectionPhase.connected)),
+    );
+    return Tooltip(
+      message: '公网频道',
+      child: CustomIconButton(
+        onPressed: () async => await context.push(() => const ChannelsPage()),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            const Icon(Icons.cloud_outlined),
+            if (anyConnected)
+              Positioned(
+                right: -1,
+                top: -1,
+                child: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(
+                    color: Colors.green,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -66,8 +66,14 @@ class DeviceListTile extends StatelessWidget {
                 backgroundColor: badgeColor,
                 foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
                 label: device.https ? 'HTTPS' : 'HTTP',
-              )
-            else
+              ),
+            for (final channel in device.channels.whereType<SignalingChannel>())
+              DeviceBadge(
+                backgroundColor: channel.isPersonal ? Colors.teal.withValues(alpha: 0.2) : badgeColor,
+                foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
+                label: channel.channelName.isNotEmpty ? '${channel.isPersonal ? '私人' : '共享'}: ${channel.channelName}' : 'WebRTC',
+              ),
+            if (device.ip == null && device.channels.whereType<SignalingChannel>().isEmpty)
               DeviceBadge(
                 backgroundColor: badgeColor,
                 foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,

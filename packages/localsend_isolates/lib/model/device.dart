@@ -66,8 +66,16 @@ class HttpChannel extends DeviceChannel with HttpChannelMappable {
 @MappableClass()
 class SignalingChannel extends DeviceChannel with SignalingChannelMappable {
   final String signalingServer;
+  final String channelConfigId;
+  final String channelName;
+  final bool isPersonal;
 
-  const SignalingChannel({required this.signalingServer});
+  const SignalingChannel({
+    required this.signalingServer,
+    this.channelConfigId = '',
+    this.channelName = '',
+    this.isPersonal = false,
+  });
 }
 
 /// One retained observation of a stored device, for the device details UI.

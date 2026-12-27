@@ -149,6 +149,27 @@ class UnregisterSignalingDeviceAction extends ReduxAction<NearbyDevicesService, 
   }
 }
 
+/// Removes all signaling devices that were discovered through [channelConfigId].
+class UnregisterChannelSignalingDevicesAction extends ReduxAction<NearbyDevicesService, NearbyDevicesState> {
+  final String channelConfigId;
+
+  UnregisterChannelSignalingDevicesAction(this.channelConfigId);
+
+  @override
+  NearbyDevicesState reduce() {
+    final next = <String, Set<Device>>{};
+    for (final entry in state.signalingDevices.entries) {
+      final filtered = entry.value.where((d) {
+        return !d.channels.any((c) => c is SignalingChannel && c.channelConfigId == channelConfigId);
+      }).toSet();
+      if (filtered.isNotEmpty) {
+        next[entry.key] = filtered;
+      }
+    }
+    return state.copyWith(signalingDevices: next);
+  }
+}
+
 /// It does not really "scan".
 /// It just sends an announcement which will cause a response on every other LocalSend member of the network.
 class StartMulticastScan extends ReduxAction<NearbyDevicesService, NearbyDevicesState> {

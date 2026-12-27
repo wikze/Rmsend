@@ -27,7 +27,7 @@ class NearbyDevicesState with NearbyDevicesStateMappable {
     for (final devices in signalingDevices.values) {
       for (final device in devices) {
         final currentDevice = allDevices[device.fingerprint];
-        if (currentDevice != null && currentDevice.alias == device.alias) {
+        if (currentDevice != null) {
           allDevices[device.fingerprint] = currentDevice.merge(device);
         } else {
           allDevices[device.fingerprint] = device;

@@ -70,3 +70,10 @@ location /v1/ws {
     proxy_read_timeout 360s;
 }
 ```
+
+## Cloudflare Tunnel (WSS without ICP) + Direct IP STUN/TURN
+
+If your domain is not ICP-filed (or you don't want to manage TLS certificates directly on the server):
+
+- **WebSocket signaling (`wss://`)**: Add a public hostname route in your existing Cloudflare Tunnel pointing `rmsend.example.com` → `http://127.0.0.1:3000` (keep the DNS record **Proxied**). Clients connect to `wss://rmsend.example.com/v1/ws` with zero ICP blocking or manual TLS setup.
+- **STUN/TURN (`coturn`)**: Cloudflare Tunnel does **not** proxy raw UDP/TURN traffic. Point clients directly at `stun:YOUR_SERVER_IP:3478` and `turn:YOUR_SERVER_IP:3478` and open `TCP/UDP 3478` plus `UDP 49152-49352` in the cloud firewall. Direct IP UDP traffic does not trigger HTTP ICP Host-header checks, keeps latency low, and avoids consuming relay quota when STUN hole punching succeeds.

@@ -5,6 +5,7 @@
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
+import 'package:localsend_isolates/rust/api/cancel.dart';
 import 'package:localsend_isolates/rust/api/model.dart';
 import 'package:localsend_isolates/rust/frb_generated.dart';
 import 'package:uuid/uuid.dart';
@@ -20,10 +21,26 @@ Stream<WsServerMessage> connect({
   required FutureOr<void> Function(LsSignalingConnection) onConnection,
 }) => RustLib.instance.api.crateApiWebrtcConnect(uri: uri, info: info, privateKey: privateKey, onConnection: onConnection);
 
+Stream<WsServerMessage> connectWithChannel({
+  required String uri,
+  required ProposingClientInfo info,
+  required String privateKey,
+  ChannelAuth? channel,
+  required RsCancellationToken cancelToken,
+  required FutureOr<void> Function(LsSignalingConnection) onConnection,
+}) => RustLib.instance.api.crateApiWebrtcConnectWithChannel(
+  uri: uri,
+  info: info,
+  privateKey: privateKey,
+  channel: channel,
+  cancelToken: cancelToken,
+  onConnection: onConnection,
+);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LsSignalingConnection>>
 abstract class LsSignalingConnection implements RustOpaqueInterface {
   Future<RtcReceiveController> acceptOffer({
-    required List<String> stunServers,
+    required List<IceServerConfig> iceServers,
     required WsServerSdpMessage offer,
     required String privateKey,
     ExpectingPublicKey? expectingPublicKey,
@@ -31,13 +48,15 @@ abstract class LsSignalingConnection implements RustOpaqueInterface {
   });
 
   Future<RtcSendController> sendOffer({
-    required List<String> stunServers,
+    required List<IceServerConfig> iceServers,
     required UuidValue target,
     required String privateKey,
     ExpectingPublicKey? expectingPublicKey,
     PinConfig? pin,
     required List<FileDto> files,
   });
+
+  Future<void> sendRelayText({required WsClientRelayTextMessage message});
 
   Future<void> updateInfo({required ClientInfoWithoutId info});
 }
@@ -84,6 +103,30 @@ abstract class RtcSendController implements RustOpaqueInterface {
   Future<RtcFileSender> sendFile({required String fileId});
 
   Future<void> sendPin({required String pin});
+}
+
+class ChannelAuth {
+  final String channelId;
+  final String? authToken;
+  final String? serverToken;
+
+  const ChannelAuth({
+    required this.channelId,
+    this.authToken,
+    this.serverToken,
+  });
+
+  @override
+  int get hashCode => channelId.hashCode ^ authToken.hashCode ^ serverToken.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChannelAuth &&
+          runtimeType == other.runtimeType &&
+          channelId == other.channelId &&
+          authToken == other.authToken &&
+          serverToken == other.serverToken;
 }
 
 enum ChannelMessageKind {
@@ -173,6 +216,30 @@ class ExpectingPublicKey {
       identical(this, other) || other is ExpectingPublicKey && runtimeType == other.runtimeType && publicKey == other.publicKey && kind == other.kind;
 }
 
+class IceServerConfig {
+  final List<String> urls;
+  final String? username;
+  final String? credential;
+
+  const IceServerConfig({
+    required this.urls,
+    this.username,
+    this.credential,
+  });
+
+  @override
+  int get hashCode => urls.hashCode ^ username.hashCode ^ credential.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is IceServerConfig &&
+          runtimeType == other.runtimeType &&
+          urls == other.urls &&
+          username == other.username &&
+          credential == other.credential;
+}
+
 class PinConfig {
   final String pin;
   final int maxTries;
@@ -196,15 +263,20 @@ class ProposingClientInfo {
   final String? deviceModel;
   final DeviceType? deviceType;
 
+  /// Optional stable device token (e.g. certificate SHA-256 fingerprint).
+  /// When omitted, a signed timestamped token is generated from the Ed25519 key.
+  final String? token;
+
   const ProposingClientInfo({
     required this.alias,
     required this.version,
     this.deviceModel,
     this.deviceType,
+    this.token,
   });
 
   @override
-  int get hashCode => alias.hashCode ^ version.hashCode ^ deviceModel.hashCode ^ deviceType.hashCode;
+  int get hashCode => alias.hashCode ^ version.hashCode ^ deviceModel.hashCode ^ deviceType.hashCode ^ token.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -214,7 +286,8 @@ class ProposingClientInfo {
           alias == other.alias &&
           version == other.version &&
           deviceModel == other.deviceModel &&
-          deviceType == other.deviceType;
+          deviceType == other.deviceType &&
+          token == other.token;
 }
 
 class RTCFileError {
@@ -268,6 +341,57 @@ sealed class RTCStatus with _$RTCStatus {
   const factory RTCStatus.error(
     String field0,
   ) = RTCStatus_Error;
+}
+
+class WsClientRelayTextMessage {
+  final UuidValue messageId;
+  final UuidValue? target;
+  final String? targetToken;
+  final ChannelMessageKind kind;
+  final bool encrypted;
+  final String nonce;
+  final String payload;
+  final BigInt createdAt;
+  final bool storeOffline;
+
+  const WsClientRelayTextMessage({
+    required this.messageId,
+    this.target,
+    this.targetToken,
+    required this.kind,
+    required this.encrypted,
+    required this.nonce,
+    required this.payload,
+    required this.createdAt,
+    required this.storeOffline,
+  });
+
+  @override
+  int get hashCode =>
+      messageId.hashCode ^
+      target.hashCode ^
+      targetToken.hashCode ^
+      kind.hashCode ^
+      encrypted.hashCode ^
+      nonce.hashCode ^
+      payload.hashCode ^
+      createdAt.hashCode ^
+      storeOffline.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WsClientRelayTextMessage &&
+          runtimeType == other.runtimeType &&
+          messageId == other.messageId &&
+          target == other.target &&
+          targetToken == other.targetToken &&
+          kind == other.kind &&
+          encrypted == other.encrypted &&
+          nonce == other.nonce &&
+          payload == other.payload &&
+          createdAt == other.createdAt &&
+          storeOffline == other.storeOffline;
 }
 
 @freezed

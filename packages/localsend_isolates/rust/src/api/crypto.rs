@@ -125,3 +125,51 @@ pub async fn hash_file(
         let _ = sink.add_error(err);
     }
 }
+
+/// Channel authentication token and E2E encryption key derived from a channel ID + password.
+pub struct RsChannelKeys {
+    pub auth_token: String,
+    pub e2e_key: Vec<u8>,
+}
+
+/// ChaCha20-Poly1305 encrypted text payload produced for a signaling channel.
+pub struct RsEncryptedText {
+    pub nonce: String,
+    pub payload: String,
+}
+
+/// Derives independent authentication and end-to-end encryption keys for a channel.
+pub fn derive_channel_keys(channel_id: String, password: String) -> RsChannelKeys {
+    let keys = localsend::crypto::channel::derive_channel_keys(&channel_id, &password);
+    RsChannelKeys {
+        auth_token: keys.auth_token,
+        e2e_key: keys.e2e_key.to_vec(),
+    }
+}
+
+/// Encrypts UTF-8 text with the 32-byte channel E2E key bound to `channel_id`.
+pub fn encrypt_channel_text(
+    e2e_key: Vec<u8>,
+    channel_id: String,
+    plaintext: String,
+) -> anyhow::Result<RsEncryptedText> {
+    let key: [u8; 32] = e2e_key
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid channel E2E key length (expected 32 bytes)"))?;
+    let (nonce, payload) =
+        localsend::crypto::channel::encrypt_channel_text(&key, &channel_id, &plaintext)?;
+    Ok(RsEncryptedText { nonce, payload })
+}
+
+/// Decrypts a channel text payload with the 32-byte channel E2E key bound to `channel_id`.
+pub fn decrypt_channel_text(
+    e2e_key: Vec<u8>,
+    channel_id: String,
+    nonce: String,
+    payload: String,
+) -> anyhow::Result<String> {
+    let key: [u8; 32] = e2e_key
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid channel E2E key length (expected 32 bytes)"))?;
+    localsend::crypto::channel::decrypt_channel_text(&key, &channel_id, &nonce, &payload)
+}

@@ -12,6 +12,7 @@ import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/webrtc_sender.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/widget/dialogs/add_file_dialog.dart';
@@ -153,17 +154,26 @@ final sendTabVmProvider = ViewProvider((ref) {
 
       files = ref.read(selectedSendingFilesProvider);
 
-      if (files.isEmpty) {
+      if (files.isEmpty || !context.mounted) {
         return;
       }
 
-      await ref
-          .notifier(sendProvider)
-          .startSession(
-            target: device,
-            files: files,
-            background: false,
-          );
+      if (device.ip != null) {
+        await ref
+            .notifier(sendProvider)
+            .startSession(
+              target: device,
+              files: files,
+              background: false,
+            );
+      } else if (device.signalingId != null) {
+        await sendFilesViaWebRTC(
+          context: context,
+          ref: ref,
+          target: device,
+          files: files,
+        );
+      }
     },
     onTapDeviceMultiSend: (context, device) async {
       final session = ref.read(sendProvider).values.firstWhereOrNull((s) => s.target.ip == device.ip);

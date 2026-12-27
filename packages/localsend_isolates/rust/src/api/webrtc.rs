@@ -5,11 +5,12 @@ use localsend::crypto::token::SigningTokenKey;
 use localsend::model::discovery::DeviceType;
 use localsend::model::transfer::FileDto;
 pub use localsend::webrtc::signaling::{
-    ChannelMessageKind, ClientInfo, ClientInfoWithoutId, ManagedSignalingConnection,
-    SignalingConnection, WsServerMessage, WsServerRelayTextMessage, WsServerSdpMessage,
+    ChannelAuth, ChannelMessageKind, ClientInfo, ClientInfoWithoutId, ManagedSignalingConnection,
+    SignalingConnection, WsClientRelayTextMessage, WsServerMessage, WsServerRelayTextMessage,
+    WsServerSdpMessage,
 };
 pub use localsend::webrtc::webrtc::{
-    PinConfig, RTCFile, RTCFileError, RTCSendFileResponse, RTCStatus,
+    IceServerConfig, PinConfig, RTCFile, RTCFileError, RTCSendFileResponse, RTCStatus,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -21,16 +22,23 @@ pub struct ProposingClientInfo {
     pub version: String,
     pub device_model: Option<String>,
     pub device_type: Option<DeviceType>,
+    /// Optional stable device token (e.g. certificate SHA-256 fingerprint).
+    /// When omitted, a signed timestamped token is generated from the Ed25519 key.
+    pub token: Option<String>,
 }
 
 impl ProposingClientInfo {
     fn sign(&self, signing_key: &SigningTokenKey) -> anyhow::Result<ClientInfoWithoutId> {
+        let token = match self.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(stable) => stable.to_string(),
+            None => localsend::crypto::token::generate_token_timestamp(signing_key)?,
+        };
         Ok(ClientInfoWithoutId {
             alias: self.alias.clone(),
             version: self.version.clone(),
             device_model: self.device_model.clone(),
             device_type: self.device_type.clone(),
-            token: localsend::crypto::token::generate_token_timestamp(&signing_key)?,
+            token,
         })
     }
 }
@@ -40,6 +48,19 @@ pub async fn connect(
     uri: String,
     info: ProposingClientInfo,
     private_key: String,
+    on_connection: impl Fn(LsSignalingConnection) -> DartFnFuture<()>,
+) {
+    let cancel_token = crate::api::cancel::create_cancellation_token();
+    connect_with_channel(sink, uri, info, private_key, None, &cancel_token, on_connection).await;
+}
+
+pub async fn connect_with_channel(
+    sink: StreamSink<WsServerMessage>,
+    uri: String,
+    info: ProposingClientInfo,
+    private_key: String,
+    channel: Option<ChannelAuth>,
+    cancel_token: &crate::api::cancel::RsCancellationToken,
     on_connection: impl Fn(LsSignalingConnection) -> DartFnFuture<()>,
 ) {
     let Ok(signing_key) = localsend::crypto::token::parse_private_key(&private_key) else {
@@ -52,11 +73,18 @@ pub async fn connect(
         return;
     };
 
-    let connection = match SignalingConnection::connect(uri, &client_info).await {
-        Ok(connection) => connection,
-        Err(e) => {
-            let _ = sink.add_error(e.to_string());
+    let connection = tokio::select! {
+        _ = cancel_token.inner.cancelled() => {
             return;
+        }
+        result = SignalingConnection::connect_with_channel(uri, &client_info, channel.as_ref()) => {
+            match result {
+                Ok(connection) => connection,
+                Err(e) => {
+                    let _ = sink.add_error(e.to_string());
+                    return;
+                }
+            }
         }
     };
 
@@ -66,8 +94,20 @@ pub async fn connect(
     })
     .await;
 
-    while let Some(message) = rx.recv().await {
-        let _ = sink.add(message.into());
+    loop {
+        tokio::select! {
+            _ = cancel_token.inner.cancelled() => {
+                break;
+            }
+            message = rx.recv() => {
+                let Some(message) = message else {
+                    break;
+                };
+                if sink.add(message).is_err() {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -81,9 +121,17 @@ impl LsSignalingConnection {
         Ok(())
     }
 
+    pub async fn send_relay_text(
+        &self,
+        message: WsClientRelayTextMessage,
+    ) -> anyhow::Result<()> {
+        self.inner.send_relay_text(message).await?;
+        Ok(())
+    }
+
     pub async fn send_offer(
         &self,
-        stun_servers: Vec<String>,
+        ice_servers: Vec<IceServerConfig>,
         target: Uuid,
         private_key: &str,
         expecting_public_key: Option<ExpectingPublicKey>,
@@ -111,7 +159,7 @@ impl LsSignalingConnection {
         tokio::spawn(async move {
             let result = localsend::webrtc::webrtc::send_offer(
                 &managed_connection,
-                stun_servers,
+                ice_servers,
                 target,
                 signing_key,
                 expecting_public_key,
@@ -162,7 +210,7 @@ impl LsSignalingConnection {
 
     pub async fn accept_offer(
         &self,
-        stun_servers: Vec<String>,
+        ice_servers: Vec<IceServerConfig>,
         offer: WsServerSdpMessage,
         private_key: &str,
         expecting_public_key: Option<ExpectingPublicKey>,
@@ -190,7 +238,7 @@ impl LsSignalingConnection {
         tokio::spawn(async move {
             let result = localsend::webrtc::webrtc::accept_offer(
                 &managed_connection,
-                stun_servers,
+                ice_servers,
                 &offer,
                 signing_key,
                 expecting_public_key,
@@ -477,6 +525,33 @@ pub struct _WsServerRelayTextMessage {
     pub payload: String,
     pub created_at: u64,
     pub offline: bool,
+}
+
+#[frb(mirror(WsClientRelayTextMessage))]
+pub struct _WsClientRelayTextMessage {
+    pub message_id: Uuid,
+    pub target: Option<Uuid>,
+    pub target_token: Option<String>,
+    pub kind: ChannelMessageKind,
+    pub encrypted: bool,
+    pub nonce: String,
+    pub payload: String,
+    pub created_at: u64,
+    pub store_offline: bool,
+}
+
+#[frb(mirror(ChannelAuth))]
+pub struct _ChannelAuth {
+    pub channel_id: String,
+    pub auth_token: Option<String>,
+    pub server_token: Option<String>,
+}
+
+#[frb(mirror(IceServerConfig))]
+pub struct _IceServerConfig {
+    pub urls: Vec<String>,
+    pub username: Option<String>,
+    pub credential: Option<String>,
 }
 
 #[frb(mirror(ClientInfo))]

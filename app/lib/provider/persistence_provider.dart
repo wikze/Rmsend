@@ -5,6 +5,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/gen/strings.g.dart';
+import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/model/persistence/favorite_device.dart';
 import 'package:localsend_app/model/persistence/quick_save_mode.dart';
@@ -48,9 +49,12 @@ const _version = 'ls_version';
 // Security keys (generated on first app start)
 const _securityContext = 'ls_security_context';
 
-// WebRTC
+// WebRTC / Channels
 const _signalingServers = 'ls_signaling_servers';
 const _stunServers = 'ls_stun_servers';
+const _channels = 'ls_channels';
+const _webrtcPrivateKey = 'ls_webrtc_private_key';
+const _wanRelayWarnMb = 'ls_wan_relay_warn_mb';
 
 // Received file history
 const _receiveHistory = 'ls_receive_history';
@@ -253,6 +257,45 @@ class PersistenceService {
 
   Future<void> setStunServers(List<String> servers) async {
     await _prefs.setString(_stunServers, jsonEncode(servers));
+  }
+
+  List<ChannelConfig> getChannels() {
+    final rawList = _prefs.getStringList(_channels) ?? [];
+    final result = <ChannelConfig>[];
+    for (final entry in rawList) {
+      try {
+        final decoded = jsonDecode(entry);
+        if (decoded is Map<String, dynamic>) {
+          result.add(ChannelConfigMapper.fromJson(decoded));
+        }
+      } catch (e) {
+        _logger.warning('Skipping malformed channel config entry', e);
+      }
+    }
+    return result;
+  }
+
+  Future<void> setChannels(List<ChannelConfig> channels) async {
+    await _prefs.setStringList(
+      _channels,
+      channels.map((c) => jsonEncode(c.toJson())).toList(),
+    );
+  }
+
+  String? getWebRtcPrivateKey() {
+    return _prefs.getString(_webrtcPrivateKey);
+  }
+
+  Future<void> setWebRtcPrivateKey(String key) async {
+    await _prefs.setString(_webrtcPrivateKey, key);
+  }
+
+  int getWanRelayWarnMb() {
+    return _prefs.getInt(_wanRelayWarnMb) ?? 50;
+  }
+
+  Future<void> setWanRelayWarnMb(int mb) async {
+    await _prefs.setInt(_wanRelayWarnMb, mb < 0 ? 0 : mb);
   }
 
   List<ReceiveHistoryEntry> getReceiveHistory() {

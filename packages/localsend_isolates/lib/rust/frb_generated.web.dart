@@ -232,6 +232,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChannelAuth dco_decode_box_autoadd_channel_auth(dynamic raw);
+
+  @protected
   ClientInfo dco_decode_box_autoadd_client_info(dynamic raw);
 
   @protected
@@ -298,10 +301,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WebParams dco_decode_box_autoadd_web_params(dynamic raw);
 
   @protected
+  WsClientRelayTextMessage dco_decode_box_autoadd_ws_client_relay_text_message(dynamic raw);
+
+  @protected
   WsServerRelayTextMessage dco_decode_box_autoadd_ws_server_relay_text_message(dynamic raw);
 
   @protected
   WsServerSdpMessage dco_decode_box_autoadd_ws_server_sdp_message(dynamic raw);
+
+  @protected
+  ChannelAuth dco_decode_channel_auth(dynamic raw);
 
   @protected
   ChannelMessageKind dco_decode_channel_message_kind(dynamic raw);
@@ -331,6 +340,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  IceServerConfig dco_decode_ice_server_config(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_isize(dynamic raw);
 
   @protected
@@ -344,6 +356,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FileDto> dco_decode_list_file_dto(dynamic raw);
+
+  @protected
+  List<IceServerConfig> dco_decode_list_ice_server_config(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -373,8 +388,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  UuidValue? dco_decode_opt_Uuid(dynamic raw);
+
+  @protected
   Dart2RustStreamReceiver?
   dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDart2RustStreamReceiver(dynamic raw);
+
+  @protected
+  ChannelAuth? dco_decode_opt_box_autoadd_channel_auth(dynamic raw);
 
   @protected
   DeviceType? dco_decode_opt_box_autoadd_device_type(dynamic raw);
@@ -452,6 +473,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ResultWithPublicKeyRegisterResponseDto dco_decode_result_with_public_key_register_response_dto(dynamic raw);
 
   @protected
+  RsChannelKeys dco_decode_rs_channel_keys(dynamic raw);
+
+  @protected
   RsDeviceChannel dco_decode_rs_device_channel(dynamic raw);
 
   @protected
@@ -465,6 +489,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RsDiscoveryEvent dco_decode_rs_discovery_event(dynamic raw);
+
+  @protected
+  RsEncryptedText dco_decode_rs_encrypted_text(dynamic raw);
 
   @protected
   RsHashFileEvent dco_decode_rs_hash_file_event(dynamic raw);
@@ -534,6 +561,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WebParams dco_decode_web_params(dynamic raw);
+
+  @protected
+  WsClientRelayTextMessage dco_decode_ws_client_relay_text_message(dynamic raw);
 
   @protected
   WsServerMessage dco_decode_ws_server_message(dynamic raw);
@@ -729,6 +759,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChannelAuth sse_decode_box_autoadd_channel_auth(SseDeserializer deserializer);
+
+  @protected
   ClientInfo sse_decode_box_autoadd_client_info(SseDeserializer deserializer);
 
   @protected
@@ -795,10 +828,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WebParams sse_decode_box_autoadd_web_params(SseDeserializer deserializer);
 
   @protected
+  WsClientRelayTextMessage sse_decode_box_autoadd_ws_client_relay_text_message(SseDeserializer deserializer);
+
+  @protected
   WsServerRelayTextMessage sse_decode_box_autoadd_ws_server_relay_text_message(SseDeserializer deserializer);
 
   @protected
   WsServerSdpMessage sse_decode_box_autoadd_ws_server_sdp_message(SseDeserializer deserializer);
+
+  @protected
+  ChannelAuth sse_decode_channel_auth(SseDeserializer deserializer);
 
   @protected
   ChannelMessageKind sse_decode_channel_message_kind(SseDeserializer deserializer);
@@ -828,6 +867,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  IceServerConfig sse_decode_ice_server_config(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64 sse_decode_isize(SseDeserializer deserializer);
 
   @protected
@@ -841,6 +883,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FileDto> sse_decode_list_file_dto(SseDeserializer deserializer);
+
+  @protected
+  List<IceServerConfig> sse_decode_list_ice_server_config(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -870,10 +915,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  UuidValue? sse_decode_opt_Uuid(SseDeserializer deserializer);
+
+  @protected
   Dart2RustStreamReceiver?
   sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDart2RustStreamReceiver(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ChannelAuth? sse_decode_opt_box_autoadd_channel_auth(SseDeserializer deserializer);
 
   @protected
   DeviceType? sse_decode_opt_box_autoadd_device_type(SseDeserializer deserializer);
@@ -951,6 +1002,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ResultWithPublicKeyRegisterResponseDto sse_decode_result_with_public_key_register_response_dto(SseDeserializer deserializer);
 
   @protected
+  RsChannelKeys sse_decode_rs_channel_keys(SseDeserializer deserializer);
+
+  @protected
   RsDeviceChannel sse_decode_rs_device_channel(SseDeserializer deserializer);
 
   @protected
@@ -964,6 +1018,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RsDiscoveryEvent sse_decode_rs_discovery_event(SseDeserializer deserializer);
+
+  @protected
+  RsEncryptedText sse_decode_rs_encrypted_text(SseDeserializer deserializer);
 
   @protected
   RsHashFileEvent sse_decode_rs_hash_file_event(SseDeserializer deserializer);
@@ -1033,6 +1090,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WebParams sse_decode_web_params(SseDeserializer deserializer);
+
+  @protected
+  WsClientRelayTextMessage sse_decode_ws_client_relay_text_message(SseDeserializer deserializer);
 
   @protected
   WsServerMessage sse_decode_ws_server_message(SseDeserializer deserializer);
@@ -1273,6 +1333,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_channel_auth(ChannelAuth self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_client_info(ClientInfo self, SseSerializer serializer);
 
   @protected
@@ -1339,10 +1402,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_web_params(WebParams self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ws_client_relay_text_message(WsClientRelayTextMessage self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_ws_server_relay_text_message(WsServerRelayTextMessage self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_ws_server_sdp_message(WsServerSdpMessage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_channel_auth(ChannelAuth self, SseSerializer serializer);
 
   @protected
   void sse_encode_channel_message_kind(ChannelMessageKind self, SseSerializer serializer);
@@ -1372,6 +1441,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ice_server_config(IceServerConfig self, SseSerializer serializer);
+
+  @protected
   void sse_encode_isize(PlatformInt64 self, SseSerializer serializer);
 
   @protected
@@ -1385,6 +1457,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_file_dto(List<FileDto> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ice_server_config(List<IceServerConfig> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
@@ -1414,10 +1489,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_Uuid(UuidValue? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDart2RustStreamReceiver(
     Dart2RustStreamReceiver? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_box_autoadd_channel_auth(ChannelAuth? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_device_type(DeviceType? self, SseSerializer serializer);
@@ -1496,6 +1577,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_result_with_public_key_register_response_dto(ResultWithPublicKeyRegisterResponseDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_rs_channel_keys(RsChannelKeys self, SseSerializer serializer);
+
+  @protected
   void sse_encode_rs_device_channel(RsDeviceChannel self, SseSerializer serializer);
 
   @protected
@@ -1509,6 +1593,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_rs_discovery_event(RsDiscoveryEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_rs_encrypted_text(RsEncryptedText self, SseSerializer serializer);
 
   @protected
   void sse_encode_rs_hash_file_event(RsHashFileEvent self, SseSerializer serializer);
@@ -1578,6 +1665,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_web_params(WebParams self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ws_client_relay_text_message(WsClientRelayTextMessage self, SseSerializer serializer);
 
   @protected
   void sse_encode_ws_server_message(WsServerMessage self, SseSerializer serializer);

@@ -39,6 +39,18 @@ Future<SecurityContext> generateSecurityContext() => RustLib.instance.api.crateA
 Stream<RsHashFileEvent> hashFile({String? path, int? fileDescriptor, Uint8List? bytes, required RsCancellationToken cancelToken}) =>
     RustLib.instance.api.crateApiCryptoHashFile(path: path, fileDescriptor: fileDescriptor, bytes: bytes, cancelToken: cancelToken);
 
+/// Derives independent authentication and end-to-end encryption keys for a channel.
+Future<RsChannelKeys> deriveChannelKeys({required String channelId, required String password}) =>
+    RustLib.instance.api.crateApiCryptoDeriveChannelKeys(channelId: channelId, password: password);
+
+/// Encrypts UTF-8 text with the 32-byte channel E2E key bound to `channel_id`.
+Future<RsEncryptedText> encryptChannelText({required List<int> e2EKey, required String channelId, required String plaintext}) =>
+    RustLib.instance.api.crateApiCryptoEncryptChannelText(e2EKey: e2EKey, channelId: channelId, plaintext: plaintext);
+
+/// Decrypts a channel text payload with the 32-byte channel E2E key bound to `channel_id`.
+Future<String> decryptChannelText({required List<int> e2EKey, required String channelId, required String nonce, required String payload}) =>
+    RustLib.instance.api.crateApiCryptoDecryptChannelText(e2EKey: e2EKey, channelId: channelId, nonce: nonce, payload: payload);
+
 class KeyPair {
   final String privateKey;
   final String publicKey;
@@ -55,6 +67,42 @@ class KeyPair {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is KeyPair && runtimeType == other.runtimeType && privateKey == other.privateKey && publicKey == other.publicKey;
+}
+
+/// Channel authentication token and E2E encryption key derived from a channel ID + password.
+class RsChannelKeys {
+  final String authToken;
+  final Uint8List e2EKey;
+
+  const RsChannelKeys({
+    required this.authToken,
+    required this.e2EKey,
+  });
+
+  @override
+  int get hashCode => authToken.hashCode ^ e2EKey.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is RsChannelKeys && runtimeType == other.runtimeType && authToken == other.authToken && e2EKey == other.e2EKey;
+}
+
+/// ChaCha20-Poly1305 encrypted text payload produced for a signaling channel.
+class RsEncryptedText {
+  final String nonce;
+  final String payload;
+
+  const RsEncryptedText({
+    required this.nonce,
+    required this.payload,
+  });
+
+  @override
+  int get hashCode => nonce.hashCode ^ payload.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is RsEncryptedText && runtimeType == other.runtimeType && nonce == other.nonce && payload == other.payload;
 }
 
 @freezed
