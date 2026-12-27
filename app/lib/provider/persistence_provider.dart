@@ -204,10 +204,9 @@ class PersistenceService {
   }
 
   static Future<void> _initColorSetting(SharedPreferences prefs, bool supportsDynamicColors) async {
-    await prefs.setString(
-      _colorKey,
-      checkPlatform([TargetPlatform.android]) && supportsDynamicColors ? ColorMode.system.name : ColorMode.localsend.name,
-    );
+    // Default to Rmsend's teal green palette on all platforms (matching desktop).
+    // Users can still opt into Material You dynamic colors in Settings.
+    await prefs.setString(_colorKey, ColorMode.localsend.name);
   }
 
   bool isPortableMode() {
