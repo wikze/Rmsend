@@ -199,7 +199,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
     required this.cancelToken,
   });
 
-  static const _backoffSeconds = [2, 5, 10, 30];
+  static const _backoffSeconds = [1, 3, 6, 15, 30];
 
   bool _isCurrentLoop(SignalingService service) {
     final active = service._loops[config.id];
@@ -448,6 +448,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
       }
 
       final delaySeconds = _backoffSeconds[attempt.clamp(0, _backoffSeconds.length - 1)];
+      final silentRetry = attempt == 0;
       attempt++;
       ref
           .redux(signalingProvider)
@@ -455,8 +456,8 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
             _SetChannelStatusAction(
               channelConfigId: config.id,
               status: ChannelConnectionStatus(
-                phase: ChannelConnectionPhase.error,
-                errorMessage: lastError ?? '连接已断开，${delaySeconds}s 后重连',
+                phase: silentRetry ? ChannelConnectionPhase.connecting : ChannelConnectionPhase.error,
+                errorMessage: silentRetry ? null : (lastError ?? '连接已断开，${delaySeconds}s 后重连'),
               ),
             ),
           );
@@ -547,6 +548,7 @@ class _RemoveConnectionAction extends ReduxAction<SignalingService, SignalingSta
 }
 
 DateTime? _lastOfflineToastAt;
+final _seenClipboardIds = <String>{};
 
 Future<void> _handleIncomingRelayText(
   Ref ref,
@@ -589,28 +591,16 @@ Future<void> _handleIncomingRelayText(
 
   final messageId = relayed.messageId.uuid;
   final msgState = ref.read(channelMessagesProvider);
-  if (msgState.messages.any((m) => m.id == messageId)) {
-    return;
-  }
-
-  final entry = ChannelTextMessage(
-    id: messageId,
-    channelConfigId: config.id,
-    channelName: config.name,
-    isPersonalChannel: config.isPersonal,
-    senderAlias: relayed.sender.alias,
-    senderFingerprint: relayed.sender.token,
-    isClipboard: isClipboard,
-    text: plaintext,
-    createdAt: DateTime.fromMillisecondsSinceEpoch(relayed.createdAt.toInt()),
-    outgoing: false,
-    offlineReplayed: relayed.offline,
-    isRead: false,
-  );
-  ref.redux(channelMessagesProvider).dispatch(AddChannelTextMessageAction(entry));
-
   final notificationId = messageId.hashCode & 0x7fffffff;
+
   if (isClipboard) {
+    // Deduplicate in memory and keep clipboard sync out of the chat timeline.
+    if (_seenClipboardIds.length > 200) {
+      _seenClipboardIds.clear();
+    }
+    if (!_seenClipboardIds.add(messageId)) {
+      return;
+    }
     if (!relayed.offline && msgState.autoCopyIncomingClipboard) {
       ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
       try {
@@ -625,41 +615,62 @@ Future<void> _handleIncomingRelayText(
       copyText: plaintext,
       notificationId: notificationId,
     );
-  } else {
-    await showMessageNotificationAndroid(
-      title: '${relayed.sender.alias} (${config.name})',
-      body: plaintext,
-      copyText: plaintext,
-      notificationId: notificationId,
-    );
+    return;
+  }
 
-    final ctx = Routerino.context;
-    if (ctx.mounted) {
-      final messenger = ScaffoldMessenger.maybeOf(ctx);
-      if (messenger != null) {
-        if (relayed.offline) {
-          final now = DateTime.now();
-          if (_lastOfflineToastAt == null || now.difference(_lastOfflineToastAt!) > const Duration(seconds: 3)) {
-            _lastOfflineToastAt = now;
-            messenger.showSnackBar(
-              SnackBar(content: Text('收到来自「${config.name}」的离线消息，请点消息图标查看')),
-            );
-          }
-        } else {
-          final preview = plaintext.length > 48 ? '${plaintext.substring(0, 48)}…' : plaintext;
+  if (msgState.messages.any((m) => m.id == messageId)) {
+    return;
+  }
+
+  final entry = ChannelTextMessage(
+    id: messageId,
+    channelConfigId: config.id,
+    channelName: config.name,
+    isPersonalChannel: config.isPersonal,
+    senderAlias: relayed.sender.alias,
+    senderFingerprint: relayed.sender.token,
+    isClipboard: false,
+    text: plaintext,
+    createdAt: DateTime.fromMillisecondsSinceEpoch(relayed.createdAt.toInt()),
+    outgoing: false,
+    offlineReplayed: relayed.offline,
+    isRead: false,
+  );
+  ref.redux(channelMessagesProvider).dispatch(AddChannelTextMessageAction(entry));
+
+  await showMessageNotificationAndroid(
+    title: '${relayed.sender.alias} (${config.name})',
+    body: plaintext,
+    copyText: plaintext,
+    notificationId: notificationId,
+  );
+
+  final ctx = Routerino.context;
+  if (ctx.mounted) {
+    final messenger = ScaffoldMessenger.maybeOf(ctx);
+    if (messenger != null) {
+      if (relayed.offline) {
+        final now = DateTime.now();
+        if (_lastOfflineToastAt == null || now.difference(_lastOfflineToastAt!) > const Duration(seconds: 3)) {
+          _lastOfflineToastAt = now;
           messenger.showSnackBar(
-            SnackBar(
-              content: Text('${relayed.sender.alias}：$preview'),
-              action: SnackBarAction(
-                label: '复制',
-                onPressed: () {
-                  ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
-                  unawaited(Clipboard.setData(ClipboardData(text: plaintext)));
-                },
-              ),
-            ),
+            SnackBar(content: Text('收到来自「${config.name}」的离线消息，请点消息图标查看')),
           );
         }
+      } else {
+        final preview = plaintext.length > 48 ? '${plaintext.substring(0, 48)}…' : plaintext;
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('${relayed.sender.alias}：$preview'),
+            action: SnackBarAction(
+              label: '复制',
+              onPressed: () {
+                ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
+                unawaited(Clipboard.setData(ClipboardData(text: plaintext)));
+              },
+            ),
+          ),
+        );
       }
     }
   }

@@ -317,7 +317,9 @@ impl SignalingConnection {
         let (send_tx, mut send_rx) = mpsc::channel(1);
 
         tokio::spawn(async move {
-            let timeout = Duration::from_secs(120);
+            // Keepalive interval must stay well below Cloudflare Tunnel's 100s idle
+            // WebSocket timeout and common mobile NAT / proxy timeouts.
+            let timeout = Duration::from_secs(25);
             loop {
                 let send_result = tokio::time::timeout(timeout, async {
                     if let Some(message) = send_rx.recv().await {

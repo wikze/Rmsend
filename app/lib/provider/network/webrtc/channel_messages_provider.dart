@@ -66,12 +66,23 @@ class ChannelMessagesState with ChannelMessagesStateMappable {
 
   int get unreadCount => messages.where((m) => !m.outgoing && !m.isRead).length;
 
+  int get chatUnreadCount => messages.where((m) => !m.isClipboard && !m.outgoing && !m.isRead).length;
+
   int unreadCountForRoom(String roomId) => messages.where((m) => m.channelConfigId == roomId && !m.outgoing && !m.isRead).length;
+
+  int chatUnreadCountForRoom(String roomId) =>
+      messages.where((m) => !m.isClipboard && m.channelConfigId == roomId && !m.outgoing && !m.isRead).length;
 
   /// Returns messages belonging to [roomId] in chronological order (oldest first).
   List<ChannelTextMessage> messagesForRoom(String roomId) => messages.where((m) => m.channelConfigId == roomId).toList().reversed.toList();
 
+  /// Returns non-clipboard chat messages belonging to [roomId] in chronological order (oldest first).
+  List<ChannelTextMessage> chatMessagesForRoom(String roomId) =>
+      messages.where((m) => !m.isClipboard && m.channelConfigId == roomId).toList().reversed.toList();
+
   ChannelTextMessage? latestMessageForRoom(String roomId) => messages.firstWhereOrNull((m) => m.channelConfigId == roomId);
+
+  ChannelTextMessage? latestChatMessageForRoom(String roomId) => messages.firstWhereOrNull((m) => !m.isClipboard && m.channelConfigId == roomId);
 }
 
 final syncClipboardOnResumeProvider = NotifierProvider<SyncClipboardOnResumeNotifier, bool>((ref) {
@@ -280,29 +291,32 @@ Future<String?> sendChannelTextMessage({
     return '发送失败：$e';
   }
 
-  final ownAlias = ref.read(deviceFullInfoProvider).alias;
-  final ownFingerprint = ref.read(securityProvider).certificateHash;
+  // Clipboard sync stays silent in the system clipboard / notifications and does not clutter chat history.
+  if (kind != ChannelMessageKind.clipboard) {
+    final ownAlias = ref.read(deviceFullInfoProvider).alias;
+    final ownFingerprint = ref.read(securityProvider).certificateHash;
 
-  ref
-      .redux(channelMessagesProvider)
-      .dispatch(
-        AddChannelTextMessageAction(
-          ChannelTextMessage(
-            id: messageId,
-            channelConfigId: config.id,
-            channelName: config.name,
-            isPersonalChannel: config.isPersonal,
-            senderAlias: ownAlias,
-            senderFingerprint: ownFingerprint,
-            isClipboard: kind == ChannelMessageKind.clipboard,
-            text: text,
-            createdAt: now,
-            outgoing: true,
-            offlineReplayed: false,
-            isRead: true,
+    ref
+        .redux(channelMessagesProvider)
+        .dispatch(
+          AddChannelTextMessageAction(
+            ChannelTextMessage(
+              id: messageId,
+              channelConfigId: config.id,
+              channelName: config.name,
+              isPersonalChannel: config.isPersonal,
+              senderAlias: ownAlias,
+              senderFingerprint: ownFingerprint,
+              isClipboard: false,
+              text: text,
+              createdAt: now,
+              outgoing: true,
+              offlineReplayed: false,
+              isRead: true,
+            ),
           ),
-        ),
-      );
+        );
+  }
 
   return null;
 }

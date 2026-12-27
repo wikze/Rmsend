@@ -529,7 +529,7 @@ class _MessagesButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final unreadCount = context.ref.watch(
-      channelMessagesProvider.select((s) => s.unreadCount),
+      channelMessagesProvider.select((s) => s.chatUnreadCount),
     );
     return Tooltip(
       message: '聊天与剪贴板',

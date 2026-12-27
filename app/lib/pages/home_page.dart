@@ -82,7 +82,7 @@ class _HomePageState extends State<HomePage> with Refena {
   Widget build(BuildContext context) {
     Translations.of(context); // rebuild on locale change
     final vm = context.watch(homePageControllerProvider);
-    final unreadChatCount = context.watch(channelMessagesProvider.select((s) => s.unreadCount));
+    final unreadChatCount = context.watch(channelMessagesProvider.select((s) => s.chatUnreadCount));
 
     return DropTarget(
       onDragEntered: (_) {

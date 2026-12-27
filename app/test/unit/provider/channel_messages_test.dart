@@ -253,4 +253,19 @@ void main() {
     final watcher = container.read(clipboardSyncProvider);
     expect(watcher.isPollingActive, isFalse);
   });
+
+  test('chat room helpers exclude clipboard sync entries from timeline and unread counts', () {
+    final container = createContainer();
+    final notifier = container.redux(channelMessagesProvider);
+
+    notifier.dispatch(AddChannelTextMessageAction(_msg(id: 'c1', isClipboard: false, isPersonalChannel: true, channelConfigId: 'ch-p')));
+    notifier.dispatch(AddChannelTextMessageAction(_msg(id: 'clip1', isClipboard: true, isPersonalChannel: true, channelConfigId: 'ch-p')));
+
+    final state = container.read(channelMessagesProvider);
+    expect(state.messages.length, 2);
+    expect(state.chatMessagesForRoom('ch-p').map((m) => m.id).toList(), ['c1']);
+    expect(state.latestChatMessageForRoom('ch-p')?.id, 'c1');
+    expect(state.chatUnreadCount, 1);
+    expect(state.chatUnreadCountForRoom('ch-p'), 1);
+  });
 }

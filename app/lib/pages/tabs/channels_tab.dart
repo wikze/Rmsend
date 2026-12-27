@@ -224,7 +224,7 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
   Widget build(BuildContext context) {
     final channels = ref.watch(channelsProvider);
     final statuses = ref.watch(signalingProvider.select((s) => s.statuses));
-    final unreadCount = ref.watch(channelMessagesProvider.select((s) => s.unreadCount));
+    final unreadCount = ref.watch(channelMessagesProvider.select((s) => s.chatUnreadCount));
     final connectedCount = statuses.values.where((st) => st.phase == ChannelConnectionPhase.connected).length;
     final theme = Theme.of(context);
 

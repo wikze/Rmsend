@@ -143,8 +143,8 @@ class _ChatTabState extends State<ChatTab> with Refena {
           channelConfig: ch,
           status: status,
           onlinePeerCount: peerCount,
-          unreadCount: msgState.unreadCountForRoom(ch.id),
-          latestMessage: msgState.latestMessageForRoom(ch.id),
+          unreadCount: msgState.chatUnreadCountForRoom(ch.id),
+          latestMessage: msgState.latestChatMessageForRoom(ch.id),
         ),
       );
     }
@@ -156,8 +156,8 @@ class _ChatTabState extends State<ChatTab> with Refena {
         channelConfig: null,
         status: null,
         onlinePeerCount: lanDevices.length,
-        unreadCount: msgState.unreadCountForRoom(lanChatChannelId),
-        latestMessage: msgState.latestMessageForRoom(lanChatChannelId),
+        unreadCount: msgState.chatUnreadCountForRoom(lanChatChannelId),
+        latestMessage: msgState.latestChatMessageForRoom(lanChatChannelId),
       ),
     );
     return rooms;
@@ -551,7 +551,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
     final activeRoom = _resolveActiveRoom(rooms, selection);
     final targets = _buildTargetsForRoom(activeRoom, nearbyState);
     final activeTarget = _resolveActiveTarget(targets, selection);
-    final messages = msgState.messagesForRoom(activeRoom.id);
+    final messages = msgState.chatMessagesForRoom(activeRoom.id);
 
     if (isChatTabActive && activeRoom.unreadCount > 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -790,8 +790,11 @@ class _ChatTabState extends State<ChatTab> with Refena {
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(
-                          room.status?.errorMessage ?? '当前频道未连接，消息将暂无法发送',
-                          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error),
+                          room.status?.phase == ChannelConnectionPhase.connecting ? '正在重新连接...' : (room.status?.errorMessage ?? '当前频道未连接，消息将暂无法发送'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: room.status?.phase == ChannelConnectionPhase.connecting ? Colors.grey : Theme.of(context).colorScheme.error,
+                          ),
                         ),
                       ),
                   ],
