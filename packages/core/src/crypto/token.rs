@@ -83,7 +83,8 @@ pub fn export_private_key(key: &SigningTokenKey) -> anyhow::Result<Zeroizing<Str
 }
 
 pub fn parse_private_key(private_key: &str) -> anyhow::Result<SigningTokenKey> {
-    let parsed = ed25519_dalek::SigningKey::from_pkcs8_pem(private_key)?;
+    let normalized = private_key.trim().replace("\r\n", "\n");
+    let parsed = ed25519_dalek::SigningKey::from_pkcs8_pem(&normalized)?;
     Ok(SigningTokenKey { inner: parsed })
 }
 
@@ -234,6 +235,20 @@ mod tests {
 
         let parsed = parse_private_key(&pem).unwrap();
         assert_eq!(parsed.inner.as_bytes(), key.inner.as_bytes());
+    }
+
+    #[test]
+    fn test_parse_private_key_normalized() {
+        let key = generate_key();
+        let pem = export_private_key(&key).unwrap();
+        let crlf = pem.replace('\n', "\r\n");
+        let trimmed = pem.trim().to_string();
+        let padded = format!("\n  {crlf}\n  ");
+
+        for candidate in [crlf, trimmed, padded] {
+            let parsed = parse_private_key(&candidate).unwrap();
+            assert_eq!(parsed.inner.as_bytes(), key.inner.as_bytes());
+        }
     }
 
     #[test]

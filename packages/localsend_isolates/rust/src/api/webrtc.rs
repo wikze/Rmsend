@@ -63,9 +63,15 @@ pub async fn connect_with_channel(
     cancel_token: &crate::api::cancel::RsCancellationToken,
     on_connection: impl Fn(LsSignalingConnection) -> DartFnFuture<()>,
 ) {
-    let Ok(signing_key) = localsend::crypto::token::parse_private_key(&private_key) else {
-        let _ = sink.add_error(anyhow::anyhow!("Invalid private key"));
-        return;
+    let signing_key = match localsend::crypto::token::parse_private_key(&private_key) {
+        Ok(key) => key,
+        Err(err) => {
+            let _ = sink.add_error(anyhow::anyhow!(
+                "Invalid private key (len={}): {err}",
+                private_key.len()
+            ));
+            return;
+        }
     };
 
     let Ok(client_info) = info.sign(&signing_key) else {

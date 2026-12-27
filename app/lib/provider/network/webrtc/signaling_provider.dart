@@ -211,14 +211,17 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
     final signalingService = ref.notifier(signalingProvider);
 
     // Ensure a persistent Ed25519 key exists for WebRTC identity.
+    bool looksLikePem(String? k) => k != null && k.contains('BEGIN PRIVATE KEY') && k.contains('END PRIVATE KEY');
+
     var privateKey = ref.read(signalingProvider).webrtcPrivateKey ?? signalingService._persistence.getWebRtcPrivateKey();
-    if (privateKey == null || privateKey.isEmpty) {
+    if (!looksLikePem(privateKey)) {
       final keyPair = await crypto.generateKeyPair();
       privateKey = keyPair.privateKey;
       await signalingService._persistence.setWebRtcPrivateKey(privateKey);
     }
+    var activePrivateKey = privateKey!;
     if (_isCurrentLoop(signalingService)) {
-      ref.redux(signalingProvider).dispatch(_SetWebRtcKeyAction(privateKey));
+      ref.redux(signalingProvider).dispatch(_SetWebRtcKeyAction(activePrivateKey));
     } else {
       return;
     }
@@ -247,6 +250,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
     }
 
     var attempt = 0;
+    var regeneratedKey = false;
     while (_isCurrentLoop(signalingService)) {
       final settings = ref.read(settingsProvider);
       final deviceInfo = ref.read(deviceInfoProvider);
@@ -274,7 +278,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
           deviceType: deviceInfo.deviceType.toRustDeviceType(),
           token: ownFingerprint,
         ),
-        privateKey: privateKey,
+        privateKey: activePrivateKey,
         channel: channelAuth,
         cancelToken: cancelToken,
         onConnection: (c) {
@@ -375,7 +379,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                   offer: message.field0,
                   settings: ref.read(settingsProvider),
                   favorites: ref.read(favoritesProvider),
-                  webrtcPrivateKey: privateKey!,
+                  webrtcPrivateKey: activePrivateKey,
                   ref: ref,
                 );
               });
@@ -404,6 +408,18 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
 
       if (!_isCurrentLoop(signalingService)) {
         break;
+      }
+
+      if (lastError != null && lastError.contains('Invalid private key') && !regeneratedKey) {
+        _logger.warning('Regenerating invalid WebRTC private key on channel ${config.name}: $lastError');
+        final keyPair = await crypto.generateKeyPair();
+        activePrivateKey = keyPair.privateKey;
+        await signalingService._persistence.setWebRtcPrivateKey(activePrivateKey);
+        if (_isCurrentLoop(signalingService)) {
+          ref.redux(signalingProvider).dispatch(_SetWebRtcKeyAction(activePrivateKey));
+        }
+        regeneratedKey = true;
+        continue;
       }
 
       if (lastError != null && (lastError.contains('401') || lastError.contains('403'))) {
