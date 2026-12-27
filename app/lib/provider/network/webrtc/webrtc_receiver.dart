@@ -11,12 +11,14 @@ import 'package:localsend_app/pages/receive_page.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/selection/selected_receiving_files_provider.dart';
+import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
 import 'package:localsend_app/util/native/directories.dart';
 import 'package:localsend_isolates/model/dto/file_dto.dart' as dart_model;
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/model.dart';
 import 'package:localsend_isolates/rust/api/webrtc.dart';
+import 'package:localsend_isolates/util/content_uri_helper.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:refena_flutter/refena_flutter.dart';
@@ -47,7 +49,6 @@ class WebRTCReceiveService extends ReduxNotifier<WebRTCReceiveState> {
   final ChannelConfig _channelConfig;
   final LsSignalingConnection _connection;
   final WsServerSdpMessage _offer;
-  final SettingsState _settings;
   final String _webrtcPrivateKey;
   final Ref _ref;
   bool _decided = false;
@@ -63,7 +64,6 @@ class WebRTCReceiveService extends ReduxNotifier<WebRTCReceiveState> {
   }) : _channelConfig = channelConfig,
        _connection = connection,
        _offer = offer,
-       _settings = settings,
        _webrtcPrivateKey = webrtcPrivateKey,
        _ref = ref;
 
@@ -150,7 +150,6 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
               controller: controller,
               selectedMap: selectedMap,
               filesById: filesById,
-              settings: notifier._settings,
               senderAlias: current.offer.peer.alias,
               ref: notifier._ref,
               onStatus: (s) => dispatch(_SetStatusAction(s)),
@@ -183,19 +182,18 @@ Future<void> _receiveSelectedFiles({
   required RtcReceiveController controller,
   required Map<String, String> selectedMap,
   required Map<String, dart_model.FileDto> filesById,
-  required SettingsState settings,
   required String senderAlias,
   required Ref ref,
   required void Function(RTCStatus) onStatus,
 }) async {
   var hadErrors = false;
   try {
+    final latestSettings = ref.read(settingsProvider);
     final selectedIds = selectedMap.keys.toSet();
     await controller.sendSelection(selection: selectedIds);
     onStatus(const RTCStatus.sending());
 
-    final destinationDir = settings.destination ?? await getDefaultDestinationDirectory();
-    await Directory(destinationDir).create(recursive: true);
+    final destinationDir = await _resolveWritableDestinationDir(latestSettings.destination);
 
     await for (final fileReceiver in controller.listenReceiving()) {
       final fileId = await fileReceiver.getFileId();
@@ -218,7 +216,7 @@ Future<void> _receiveSelectedFiles({
           status: RTCSendFileResponse(id: fileId, success: true),
         );
 
-        if (settings.saveToHistory && meta != null) {
+        if (latestSettings.saveToHistory && meta != null) {
           await ref
               .redux(receiveHistoryProvider)
               .dispatchAsync(
@@ -252,6 +250,32 @@ Future<void> _receiveSelectedFiles({
     _logger.warning('WebRTC receive session error', e);
     onStatus(RTCStatus.error(e.toString()));
   }
+}
+
+Future<String> _resolveWritableDestinationDir(String? configured) async {
+  if (configured != null && configured.isNotEmpty) {
+    var candidate = configured;
+    if (candidate.startsWith('content://')) {
+      final treePath = ContentUriHelper.getPathFromTreeUri(candidate);
+      if (treePath != null && treePath.startsWith('primary:')) {
+        candidate = '/storage/emulated/0/${treePath.substring('primary:'.length)}';
+      } else {
+        _logger.warning('Unsupported content URI destination for WebRTC receive ($configured); falling back to default directory.');
+        final fallback = await getDefaultDestinationDirectory();
+        await Directory(fallback).create(recursive: true);
+        return fallback;
+      }
+    }
+    try {
+      await Directory(candidate).create(recursive: true);
+      return candidate;
+    } catch (e) {
+      _logger.warning('Configured destination directory is not writable ($candidate); falling back to default directory.', e);
+    }
+  }
+  final fallback = await getDefaultDestinationDirectory();
+  await Directory(fallback).create(recursive: true);
+  return fallback;
 }
 
 String _sanitizeFileName(String raw) {

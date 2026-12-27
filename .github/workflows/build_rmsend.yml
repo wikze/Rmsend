@@ -134,3 +134,25 @@ jobs:
           name: rmsend-server-linux-x64
           path: dist/rmsend-server-linux-x64
           if-no-files-found: error
+
+  publish_release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, build_windows, build_android, build_server_linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

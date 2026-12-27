@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/config/theme.dart';
@@ -5,9 +7,9 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/pages/about/about_page.dart';
 import 'package:localsend_app/pages/changelog_page.dart';
-import 'package:localsend_app/pages/donation/donation_page.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
+import 'package:localsend_app/pages/privacy_policy_page.dart';
 import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
 import 'package:localsend_app/pages/tabs/chat_tab.dart';
@@ -24,6 +26,7 @@ import 'package:localsend_app/util/native/device_info_helper.dart';
 import 'package:localsend_app/util/native/macos_channel.dart';
 import 'package:localsend_app/util/native/pick_directory_path.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/update_checker.dart';
 import 'package:localsend_app/widget/custom_dropdown_button.dart';
 import 'package:localsend_app/widget/dialogs/encryption_disabled_notice.dart';
 import 'package:localsend_app/widget/dialogs/pin_dialog.dart';
@@ -37,6 +40,7 @@ import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/tv_focus_ring.dart';
 import 'package:localsend_isolates/constants.dart';
 import 'package:localsend_isolates/model/device.dart';
+import 'package:localsend_isolates/util/content_uri_helper.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -233,33 +237,45 @@ class SettingsTab extends StatelessWidget {
                 if (checkPlatformWithFileSystem())
                   _SettingsEntry(
                     label: t.settingsTab.receive.destination,
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        backgroundColor: Theme.of(context).inputDecorationTheme.fillColor,
-                        shape: RoundedRectangleBorder(borderRadius: Theme.of(context).inputDecorationTheme.borderRadius),
-                        foregroundColor: Theme.of(context).colorScheme.onSurface,
-                      ),
-                      onPressed: () async {
-                        if (vm.settings.destination != null) {
-                          await ref.notifier(settingsProvider).setDestination(null);
-                          if (defaultTargetPlatform == TargetPlatform.macOS) {
-                            await removeExistingDestinationAccess();
-                          }
-                          return;
-                        }
-
-                        final directory = await pickDirectoryPath();
-                        if (directory != null) {
-                          if (defaultTargetPlatform == TargetPlatform.macOS) {
-                            await persistDestinationFolderAccess(directory);
-                          }
-                          await ref.notifier(settingsProvider).setDestination(directory);
-                        }
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 5),
-                        child: Text(vm.settings.destination ?? t.settingsTab.receive.downloads, style: Theme.of(context).textTheme.titleMedium),
-                      ),
+                    description: _formatDestinationLabel(vm.settings.destination),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            backgroundColor: Theme.of(context).inputDecorationTheme.fillColor,
+                            shape: RoundedRectangleBorder(borderRadius: Theme.of(context).inputDecorationTheme.borderRadius),
+                            foregroundColor: Theme.of(context).colorScheme.onSurface,
+                          ),
+                          onPressed: () async {
+                            final directory = await pickDirectoryPath();
+                            if (directory != null) {
+                              if (defaultTargetPlatform == TargetPlatform.macOS) {
+                                await persistDestinationFolderAccess(directory);
+                              }
+                              await ref.notifier(settingsProvider).setDestination(directory);
+                            }
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 5),
+                            child: Text('更改目录', style: Theme.of(context).textTheme.titleMedium),
+                          ),
+                        ),
+                        if (vm.settings.destination != null)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                            onPressed: () async {
+                              await ref.notifier(settingsProvider).setDestination(null);
+                              if (defaultTargetPlatform == TargetPlatform.macOS) {
+                                await removeExistingDestinationAccess();
+                              }
+                            },
+                            child: const Text('恢复默认'),
+                          ),
+                      ],
                     ),
                   ),
                 if (checkPlatformWithGallery())
@@ -568,27 +584,24 @@ class SettingsTab extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 0),
               children: [
                 _ButtonEntry(
-                  label: t.aboutPage.title,
+                  label: '关于',
                   buttonLabel: t.general.open,
                   onTap: () async {
                     await context.push(() => const AboutPage());
                   },
                 ),
                 _ButtonEntry(
-                  label: t.settingsTab.other.support,
-                  buttonLabel: t.settingsTab.other.donate,
-                  onTap: () async {
-                    await context.push(() => const DonationPage());
+                  label: '检查更新',
+                  buttonLabel: '检查',
+                  onTap: () {
+                    unawaited(showUpdateCheckDialog(context, ref));
                   },
                 ),
                 _ButtonEntry(
                   label: t.settingsTab.other.privacyPolicy,
                   buttonLabel: t.general.open,
                   onTap: () async {
-                    await launchUrl(
-                      Uri.parse('https://localsend.org/privacy'),
-                      mode: LaunchMode.externalApplication,
-                    );
+                    await context.push(() => const PrivacyPolicyPage());
                   },
                 ),
                 if (checkPlatform([TargetPlatform.iOS, TargetPlatform.macOS]))
@@ -857,4 +870,17 @@ extension on ColorMode {
       ColorMode.custom => t.settingsTab.general.colorOptions.custom,
     };
   }
+}
+
+String _formatDestinationLabel(String? destination) {
+  if (destination == null || destination.isEmpty) {
+    return '默认下载目录（Downloads）';
+  }
+  if (destination.startsWith('content://')) {
+    final treePath = ContentUriHelper.getPathFromTreeUri(destination);
+    if (treePath != null && treePath.isNotEmpty) {
+      return treePath.replaceFirst('primary:', '内部存储/');
+    }
+  }
+  return destination;
 }
