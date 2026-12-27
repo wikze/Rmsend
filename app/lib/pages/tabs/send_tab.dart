@@ -4,8 +4,9 @@ import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/pages/channel_messages_page.dart';
-import 'package:localsend_app/pages/channels_page.dart';
 import 'package:localsend_app/pages/device_details_page.dart';
+import 'package:localsend_app/pages/home_page.dart';
+import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/selected_files_page.dart';
 import 'package:localsend_app/pages/tabs/send_tab_vm.dart';
 import 'package:localsend_app/pages/troubleshoot_page.dart';
@@ -328,9 +329,9 @@ class _ChannelsButton extends StatelessWidget {
       signalingProvider.select((s) => s.statuses.values.any((st) => st.phase == ChannelConnectionPhase.connected)),
     );
     return Tooltip(
-      message: '公网频道',
+      message: '频道',
       child: CustomIconButton(
-        onPressed: () async => await context.push(() => const ChannelsPage()),
+        onPressed: () => context.ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
         child: Stack(
           clipBehavior: Clip.none,
           children: [

@@ -5,8 +5,9 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/pages/about/about_page.dart';
 import 'package:localsend_app/pages/changelog_page.dart';
-import 'package:localsend_app/pages/channels_page.dart';
 import 'package:localsend_app/pages/donation/donation_page.dart';
+import 'package:localsend_app/pages/home_page.dart';
+import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
@@ -540,8 +541,8 @@ class SettingsTab extends StatelessWidget {
                 _ButtonEntry(
                   label: '公网频道',
                   buttonLabel: '管理 (${ref.watch(channelsProvider).length})',
-                  onTap: () async {
-                    await context.push(() => const ChannelsPage());
+                  onTap: () {
+                    ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels));
                   },
                 ),
               ],
