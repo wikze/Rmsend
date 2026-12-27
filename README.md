@@ -1,318 +1,126 @@
-# LocalSend
-
-[![CI status][ci-badge]][ci-workflow]
-[![Packaging status][packaging-badge]][packaging-link]
-
-[ci-badge]: https://github.com/localsend/localsend/actions/workflows/ci.yml/badge.svg
-[ci-workflow]: https://github.com/localsend/localsend/actions/workflows/ci.yml
-[packaging-badge]: https://repology.org/badge/tiny-repos/localsend.svg
-[packaging-link]: https://repology.org/project/localsend/versions
-
-[Homepage][homepage] • [Discord][discord] • [GitHub][github] • [Codeberg][codeberg]
-
-[English (Default)](README.md) • [中文](/support/readme/README_ZH.md)
-
-[homepage]: https://localsend.org
-[discord]: https://discord.gg/GSRWmQNP87
-[github]: https://github.com/localsend/localsend
-[codeberg]: https://codeberg.org/localsend/localsend
+# Rmsend
 
-LocalSend is a free, open-source app that allows you to securely share files and messages with nearby devices over your local network without needing an internet connection.
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-v1.20.0-teal.svg)](app/assets/CHANGELOG.md)
+[![Build](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml/badge.svg)](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml)
+[![Based on LocalSend](https://img.shields.io/badge/Based_on-LocalSend_v1.19.2-orange.svg)](https://github.com/localsend/localsend)
 
-- [About](#about)
-- [Sponsors](#sponsors)
-- [Screenshots](#screenshots)
-- [Download](#download)
-- [How It Works](#how-it-works)
-- [Dependency Hierarchy](#dependency-hierarchy)
-- [Getting Started](#getting-started)
-- [Command Line Interface](#command-line-interface)
-- [Contributing](#contributing)
-  - [Translation](#translation)
-  - [Bug Fixes and Improvements](#bug-fixes-and-improvements)
-- [Troubleshooting](#troubleshooting)
-- [Building](#building)
-  - [Android](#android)
-  - [iOS](#ios)
-  - [macOS](#macos)
-  - [Windows](#windows)
-  - [Linux](#linux)
+**简体中文** | [English](support/readme/README_EN.md)
 
-## About
+**Rmsend** 是基于开源项目 [**LocalSend**](https://github.com/localsend/localsend)（`v1.19.2`，Apache License 2.0）进行二次开发的跨平台文件与消息传输工具。
 
-LocalSend is a cross-platform app that enables secure communication between devices using a REST API and HTTPS encryption. Unlike other messaging apps that rely on external servers, LocalSend doesn't require an internet connection or third-party servers, making it a fast and reliable solution for local communication.
+在**完全保留原版局域网免流量直连能力与 100% 协议互通**的基础上，Rmsend 新增了**自建多频道加密公网传输**、**按频道隔离的即时聊天与文本复制**、**隐私受控的私人剪贴板同步**，以及**独立共存的应用标识**，主要面向 **Windows** 与 **Android** 跨网日常使用场景。
 
-## Sponsors
+---
 
-Supported by TestMu AI
+## 核心特性
 
-<a href="https://www.testmuai.com/?utm_medium=sponsor&utm_source=localsend" target="_blank">
-    <img src="https://localsend.org/img/sponsors/tesmu.svg" style="vertical-align: middle;" width="250" height="45" />
-</a>
+| 模块 | 能力说明 |
+| --- | --- |
+| **局域网 / 公网双模式** | 「发送」页清晰拆分为 **局域网 / 公网** 两个视图；同一设备同时在局域网和公网在线时，默认**优先走局域网直连省流量**，也支持手动切换「强制走公网」。 |
+| **100% 兼容原版 LocalSend** | 保持相同端口 `53317`、组播地址（`224.0.0.167` / `ff12::fd3a:e420`）与 v2 HTTP mTLS 协议，可与官方 LocalSend 局域网直接互传文件；同时采用独立包名/数据目录（`org.rmsend.rmsend_app`、`rmsend_app.exe`），可与原版并存安装。 |
+| **密码保护的多频道公网传输** | 支持同时配置多个自建服务器或朋友分享的频道（`serverUrl + channelId + password`）；通过 `PBKDF2-HMAC-SHA256` + `HKDF-SHA256` 派生鉴权与 `ChaCha20-Poly1305` 端到端加密密钥。 |
+| **WebRTC P2P + TURN 兜底** | 跨网传输优先尝试 STUN 打洞直连，失败自动回落到自建 `coturn` 中继；内置**外网大文件提醒阈值**（默认 50MB，可设为 0 关闭），避免误耗服务器月度流量。 |
+| **按频道隔离的「聊天」页** | 每个公网频道拥有独立聊天室（含局域网会话），支持端到端加密短文本秒发免确认、服务器内存级短时离线暂存、气泡一键复制、以及聊天框内回形针直接发文件；桌面端支持 `Enter` 发送 / `Shift+Enter` 换行。 |
+| **隐私边界清晰的剪贴板同步** | 剪贴板同步**仅在「私人频道」生效**，共享频道与局域网在代码层硬性禁止。**默认关闭持续 1.2 秒轮询**（零后台定时器），支持按需开关；移动端默认开启「打开 / 切回前台自动同步」（适配小米 / HyperOS），并附带防循环回写保护与 Android 通知栏一键「复制」按钮。 |
+| **离线扫码导入频道** | 支持 `rmsend://channel?d=...` 分享链接与二维码导入（默认剥离私人频道标记以防误分享）；Android 端内置基于 **CameraX + ZXing Core** 的原生离线相机与相册扫码器，**无 Google 服务（GMS）依赖**。 |
+| **内置部署教程与 AI 提示词** | 应用内「频道」页与「设置 → 网络」内置**自建服务器手动配置教程**和**可定制的 AI 自动化部署提示词**，可一键复制给 AI 助手完成部署。 |
 
-## Screenshots
+---
 
-<img src="https://localsend.org/img/screenshot-iphone.webp" alt="iPhone screenshot" height="300"/> <img src="https://localsend.org/img/screenshot-pc.webp" alt="PC screenshot" height="300"/>
+## 与原版 LocalSend 的主要差异
 
-## Download
+| 维度 | LocalSend（上游） | Rmsend（本项目） |
+| --- | --- | --- |
+| 应用名称 / 包名 | `LocalSend` / `org.localsend.localsend_app` | `Rmsend` / `org.rmsend.rmsend_app`（可共存） |
+| Windows 配置目录 | `%APPDATA%\LocalSend\` | `%APPDATA%\Rmsend\`（互不干扰） |
+| 局域网传输与协议 | v2 HTTP/HTTPS + 多播 (`53317`) | 完全一致，100% 互通 |
+| 公网 / 跨网传输 | 实验性默认关闭、无频道鉴权 | 多频道密码鉴权 + E2E 加密 + WebRTC/TURN + 省流量路由 |
+| 即时文本 / 剪贴板 | 局域网 `.txt` 文件弹窗确认 | 独立分频道聊天室 + 离线暂存 + 私人频道剪贴板同步（通知一键复制） |
+| 扫码导入 | 无 | Android 原生离线 CameraX + ZXing 相机/相册扫码 |
 
-[![Packaging status](https://repology.org/badge/tiny-repos/localsend.svg)](https://repology.org/project/localsend/versions)
+---
 
-It is recommended to download the app either from an app store or from a package manager because the app does not have an auto-update.
+## 仓库结构
 
-| Windows                 | macOS                   | Linux              | Android        | iOS           | Fire OS    |
-|-------------------------|-------------------------|--------------------|----------------|---------------|------------|
-| [Winget][]              | [App Store][]           | [Flathub][]        | [Play Store][] | [App Store][] | [Amazon][] |
-| [Scoop][]               | [Homebrew][]            | [Nixpkgs][]        | [F-Droid][]    |               |            |
-| [Chocolatey][]          | [DMG Installer][latest] | [Snap][]           | [APK][latest]  |               |            |
-| [EXE Installer][latest] |                         | [AUR][]            |                |               |            |
-| [Portable ZIP][latest]  |                         | [TAR][latest]      |                |               |            |
-|                         |                         | [DEB][latest]      |                |               |            |
-|                         |                         | [AppImage][latest] |                |               |            |
+| 路径 | 说明 |
+| --- | --- |
+| `app/` | Flutter 客户端（`localsend_app`，版本 `1.20.0+68`）：UI、Refena 状态管理、平台通道与持久化 |
+| `packages/localsend_isolates/` | Dart isolate 网络层与 `flutter_rust_bridge`（FRB）Rust 插件绑定 |
+| `packages/core/` | Rust 核心协议 crate（`localsend`）：HTTP v2、mTLS、组播、WebRTC、频道端到端加密 |
+| `server/` | 自建 WebSocket 信令服务（Axum `/v1/ws`），含多频道鉴权、密文转发与内存离线队列 |
+| `server/deploy/` | `docker-compose.yml`、`.env.example`、`turnserver.conf.example` 自建部署模板 |
+| `cli/` | Rust CLI 客户端（`localsend-cli`） |
+| `support/` | 构建打包脚本、Inno Setup 安装脚本与多语言文档 |
 
-Read more about [distribution channels][].
+---
 
-[windows store]: https://www.microsoft.com/store/apps/9NCB4Z0TZ6RR
-[app store]: https://apps.apple.com/us/app/localsend/id1661733229
-[play store]: https://play.google.com/store/apps/details?id=org.localsend.localsend_app
-[f-droid]: https://f-droid.org/packages/org.localsend.localsend_app
-[amazon]: https://www.amazon.com/dp/B0BW6MP732
-[winget]: https://github.com/microsoft/winget-pkgs/tree/master/manifests/l/LocalSend/LocalSend
-[scoop]: https://scoop.sh/#/apps?s=0&d=1&o=true&q=localsend&id=fb88113be361ca32c0dcac423cb4afdeda0b0c66
-[chocolatey]: https://community.chocolatey.org/packages/localsend
-[homebrew]: https://formulae.brew.sh/cask/localsend
-[flathub]: https://flathub.org/apps/details/org.localsend.localsend_app
-[nixpkgs]: https://search.nixos.org/packages?show=localsend
-[snap]: https://snapcraft.io/localsend
-[aur]: https://aur.archlinux.org/packages/localsend-bin
-[latest]: https://github.com/localsend/localsend/releases/latest
-[distribution channels]: https://github.com/localsend/localsend/blob/main/CONTRIBUTING.md#distribution
+## 快速自建服务端
 
-**Compatibility**
+Rmsend 的公网能力由两部分组成，1C1G / 2C2G Linux 云服务器即可轻松运行：
 
-| Platform | Minimum Version | Note                                                                                                                        |
-|----------|-----------------|-----------------------------------------------------------------------------------------------------------------------------|
-| Android  | 7.0             | The last version to support Android 5 and 6 is v1.17.0.                                                                     |
-| iOS      | 13.0            | The last version to support iOS 12 is v1.17.0. Sharing from other apps requires iOS 14 or later.                               |
-| macOS    | 11 Big Sur      | Use OpenCore Legacy Patcher 2.0.2 (See [#1005](https://github.com/localsend/localsend/issues/1005#issuecomment-2449899384)) |
-| Windows  | 10              | The last version to support Windows 7 is v1.15.4.   |
-| Linux    | N.A.            | Deps: Gnome: `xdg-desktop-portal` and `xdg-desktop-portal-gtk`, KDE: `xdg-desktop-portal` and `xdg-desktop-portal-kde`      |
-
-## Setup
-
-In most cases, LocalSend should work out of the box. However, if you are having trouble sending or receiving files, you may need to configure your firewall to allow LocalSend to communicate over your local network.
-
-| Traffic Type | Protocol | Port  | Action |
-|--------------|----------|-------|--------|
-| Incoming     | TCP, UDP | 53317 | Allow  |
-| Outgoing     | TCP, UDP | Any   | Allow  |
-
-On Linux, for example with `ufw`: `sudo ufw allow 53317`. With `firewalld`: `sudo firewall-cmd --permanent --add-port=53317/tcp`, `sudo firewall-cmd --permanent --add-port=53317/udp`, then `sudo firewall-cmd --reload`.
-
-Also make sure to disable AP isolation on your router. It should be usually disabled by default but some routers may have it enabled (especially guest networks).
-See [troubleshooting](#troubleshooting) for more information.
-
-**Portable Mode**
-
-(Introduced in v1.13.0)
-
-Create a file named `settings.json` located in the same directory as the executable.
-This file can be empty.
-The app will use this file to store settings instead of the default location.
-
-**Start hidden**
-
-(Updated in v1.15.0)
-
-To start the app hidden (only in tray), use the `--hidden` flag (example: `localsend_app.exe --hidden`).
-
-On v1.14.0 and earlier, the app starts hidden if `autostart` flag is set, and the hidden setting is enabled.
-
-## How It Works
-
-LocalSend uses a secure communication protocol that allows devices to communicate with each other using a REST API. All data is sent securely over HTTPS, and the TLS/SSL certificate is generated on the fly on each device, ensuring maximum security.
-
-For more information on the LocalSend Protocol, see the [documentation](https://github.com/localsend/protocol).
-
-## Dependency Hierarchy
-
-![Dependency hierarchy](support/docs/dependency-hierarchy.svg)
-
-## Getting Started
-
-To compile LocalSend from the source code, follow these steps:
-
-1. Install Flutter [directly](https://flutter.dev) or using [fvm](https://fvm.app) (see [version required](.fvmrc))
-2. Install [Rust](https://www.rust-lang.org/tools/install)
-3. Clone the `LocalSend` repository
-4. Run `cd app` to enter the app directory
-5. Run `flutter pub get` to download dependencies
-6. Run `flutter run` to start the app
-
-> [!NOTE]
-> LocalSend currently requires an older Flutter version (specified in [.fvmrc](.fvmrc))
-> and thus build issues may be caused by a mismatch between the required and the (system-wide) installed Flutter version.  
-> To make development more consistent, LocalSend uses [fvm](https://fvm.app) to manage the project Flutter version.
-> After installing `fvm`, run `fvm flutter` instead of `flutter`.
-
-## Command Line Interface
-
-The LocalSend CLI is a terminal client built on LocalSend Protocol v2.
-
-Linux CLI archives on the [releases page](https://github.com/localsend/localsend/releases) are available for x86-64 and ARM64. Use the `-musl.tar.gz` archives for Alpine Linux (static musl binaries); the other Linux CLI archives use glibc.
-
-On macOS and Linux, install the CLI with [Homebrew](https://brew.sh):
-
-```shell
-brew update
-brew install localsend-cli
-```
-
-To upgrade an existing installation:
-
-```shell
-brew update
-brew upgrade localsend-cli
-```
-
-Run `localsend-cli --help` to see every available option and hotkey.
-
-Use the `send` command with one or more files, directories, or a mixture of both:
-
-```shell
-localsend-cli send report.pdf photo.jpg ./project-backup
-```
-
-The command opens the discovered-device list; select the destination interactively
-and press Enter to start the transfer.
-
-To select the destination without an interactive device list, pass its exact alias
-or IP address:
-
-```shell
-localsend-cli send --to "Cute Tomato" report.pdf
-localsend-cli send --to 192.168.27.26 report.pdf
-```
-
-An alias must uniquely identify a discovered device. An IP address is probed directly
-over HTTPS on LocalSend's default port (`53317`).
-
-To send a text message instead of files, use `--text` together with `--to`.
-Pass `-` to read the text from stdin:
-
-```shell
-localsend-cli send --to "Cute Tomato" --text "https://localsend.org"
-echo "Hello" | localsend-cli send --to "Cute Tomato" --text -
-```
-
-A single trailing line break is dropped from stdin. Text longer than 64 KB is sent as
-a `.txt` file instead. Stdin must be UTF-8 and at most 16 MB; send other data as a file.
-
-Directories are collected recursively. Their selected root names and nested paths
-are preserved on the receiver. Empty directories are not sent because LocalSend
-transfers file entries rather than directory entries.
-
-## Contributing
-
-We welcome contributions from anyone interested in helping improve LocalSend. If you'd like to contribute, there are a few ways to get involved:
-
-### Translation
-
-You can help translate LocalSend into other languages by forking this repository and opening a pull request.
-
-The translations are located in the [app/assets/i18n](https://github.com/localsend/localsend/tree/main/app/assets/i18n) directory. Edit the `_missing_translations_<locale>.json` or `<locale>.json` file to add or update translations.
-
-**_Take note:_ Fields decorated with `@` are not meant to be translated; they are not used in the app in any way, being merely informative text about the file or to give context to the translator.**
-
-### Bug Fixes and Improvements
-
-- **Bug Fixes:** If you find a bug, please create a pull request with a clear description of the issue and how to fix it.
-- **Improvements:** Have an idea for how to improve LocalSend? Please create an issue first to discuss why the improvement is needed.
-
-For more information, see the [contributing guide](https://github.com/localsend/localsend/blob/main/CONTRIBUTING.md).
-
-## Troubleshooting
-
-| Issue              | Platform (Sending) | Platform (Receiving) | Solution                                                                                                                                |
-|--------------------|--------------------|----------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| Device not visible | Any                | Any                  | Make sure to disable AP-Isolation on your router. If it is enabled, connections between devices are forbidden.                          |
-| Device not visible | Any                | Windows              | Make sure to configure your network as a "private" network. Windows might be more restrictive when the network is configured as public. |
-| Device not visible | macOS, iOS         | Any                  | You can try to toggle the "Local Network" permission under "Privacy" in the OS settings.                                                |
-| Device not visible | Any                | Any                  | If a VPN is active, allow local/LAN traffic or temporarily disable the VPN. Some VPNs block local network connections by default.       |
-| Device not visible | Any                | Any                  | Use manual sending to enter the receiver's IP address directly. If that works, add the device to favorites so it is probed directly.    |
-| Speed too slow     | Any                | Any                  | Use 5 Ghz                                                                                                                               |
-| Speed too slow     | Any                | Android              | Known issue. https://github.com/flutter-cavalry/saf_stream/issues/4                                                                     |
-
-## Building
-
-These commands are intended for maintainers only. Make sure to run them from the `app` directory.
-
-### Android
-
-Traditional APK
+1. **`rmsend-server`（信令与短文本转发）**：默认监听 `127.0.0.1:3000`，建议通过 HTTPS/WSS 反向代理暴露（`wss://rmsend.example.com/v1/ws`）。
+   - **免备案方案**：使用 **Cloudflare Tunnel** 将 `https://rmsend.example.com` 指向 `http://127.0.0.1:3000`。
+   - **有备案 / 海外方案**：使用 Nginx / Caddy 配置 TLS 并启用 WebSocket `Upgrade` / `Connection` 转发。
+2. **`coturn`（STUN / TURN 中继兜底）**：由于 Cloudflare Tunnel 不代理 UDP，STUN/TURN 需**直连服务器公网 IP**（`stun:<服务器IP>:3478`、`turn:<服务器IP>:3478`）。
 
 ```bash
-flutter build apk
+git clone https://github.com/wikze/Rmsend.git
+cd Rmsend/server/deploy
+cp .env.example .env
+cp turnserver.conf.example turnserver.conf
+# 编辑 .env 和 turnserver.conf，填入你的服务器公网 IP 与强密码
+docker compose up -d --build
+curl http://127.0.0.1:3000/health   # 预期输出 ok
 ```
 
-AppBundle for Google Play
+### 防火墙 / 安全组端口
+
+| 方向 | 协议 | 端口 | 用途 |
+| --- | --- | --- | --- |
+| 入方向 | TCP / UDP | `53317` | 局域网传输与组播发现（客户端本机） |
+| 入方向 | TCP / UDP | `3478` | 云服务器 `coturn` STUN / TURN |
+| 入方向 | UDP | `49152-49352` | 云服务器 `coturn` TURN 中继端口段 |
+| 入方向 | TCP | `443` | 仅 Nginx / Caddy 直连反代方案需要 |
+
+更完整的步骤与 AI 自动化部署提示词可查看 [server/README.md](server/README.md) 或直接在应用内「频道 → 部署教程」中获取。
+
+---
+
+## 本地构建
+
+环境要求：Flutter（版本见 `.fvmrc`）、Rust toolchain、Windows MSVC 构建工具或 Android SDK（JDK 21）。
 
 ```bash
-flutter build appbundle
+# 1. 代码检查与单元测试（app/）
+cd app
+fvm flutter pub get
+fvm flutter analyze
+fvm flutter test
+
+# 2. 构建 Windows Release
+fvm flutter build windows --release
+
+# 3. 构建 Android arm64 Release APK
+fvm flutter build apk --release --target-platform android-arm64
+
+# 4. Rust 核心测试（packages/core/ 必须带 --features full）
+cd ../packages/core
+cargo test --features full
+
+# 5. 信令服务端测试（仓库根目录）
+cd ../..
+cargo test -p server
 ```
 
-### iOS
+项目也提供了 GitHub Actions 自动化构建工作流：[.github/workflows/build_rmsend.yml](.github/workflows/build_rmsend.yml)（支持一键产出 Windows 安装包/便携版、Android arm64 APK 与 Linux x64 `rmsend-server`）。
 
-```bash
-flutter build ipa
-```
+---
 
-### macOS
+## 致谢与开源协议
 
-```bash
-flutter build macos
-```
+- **Rmsend** 基于 [**LocalSend**](https://github.com/localsend/localsend)（© Tien Nam Do 及全体 LocalSend 贡献者）进行二次开发。
+- 原项目与本项目均遵循 [**Apache License 2.0**](LICENSE) 开源协议发布。
+- 本项目使用或参考了 `flutter_rust_bridge`、`webrtc`、`axum`、`coturn`、AndroidX `CameraX` 与 `ZXing Core` 等优秀的开源组件。
 
-### Windows
-
-**Traditional**
-
-```bash
-flutter build windows
-```
-
-**Local MSIX App**
-
-```bash
-flutter pub run msix:create
-```
-
-**Store ready**
-
-```bash
-flutter pub run msix:create --store
-```
-
-### Linux
-
-**Traditional**
-
-```bash
-flutter build linux
-```
-
-**AppImage**
-
-```bash
-appimage-builder --recipe AppImageBuilder.yml
-```
-
-**Snap**
-
-Instructions in [localsend/snap/README.md](https://github.com/localsend/snap/blob/main/README.md)
-
-## Contributors
-
-<a href="https://github.com/localsend/localsend/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=localsend/localsend"  alt="Localsend Contributors"/>
-</a>
+> 安全提示：请勿将自建服务器的 SSH 密码、TURN 凭据、访问令牌或个人隐私信息提交至公开代码仓库。
