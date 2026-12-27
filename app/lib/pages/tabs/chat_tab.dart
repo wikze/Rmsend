@@ -1,0 +1,1038 @@
+import 'dart:async';
+
+import 'package:collection/collection.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/model/persistence/channel_text_message.dart';
+import 'package:localsend_app/model/state/nearby_devices_state.dart';
+import 'package:localsend_app/pages/home_page.dart';
+import 'package:localsend_app/pages/home_page_controller.dart';
+import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
+import 'package:localsend_app/provider/network/scan_facade.dart';
+import 'package:localsend_app/provider/network/send_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
+import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/webrtc_sender.dart';
+import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
+import 'package:localsend_app/util/native/cross_file_converters.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/system_date_time_formatter.dart';
+import 'package:localsend_app/util/ui/snackbar.dart';
+import 'package:localsend_isolates/model/device.dart';
+import 'package:localsend_isolates/rust/api/webrtc.dart';
+import 'package:refena_flutter/refena_flutter.dart';
+
+class _ChatRoom {
+  final String id;
+  final String name;
+  final bool isLan;
+  final ChannelConfig? channelConfig;
+  final ChannelConnectionStatus? status;
+  final int onlinePeerCount;
+  final int unreadCount;
+  final ChannelTextMessage? latestMessage;
+
+  const _ChatRoom({
+    required this.id,
+    required this.name,
+    required this.isLan,
+    required this.channelConfig,
+    required this.status,
+    required this.onlinePeerCount,
+    required this.unreadCount,
+    required this.latestMessage,
+  });
+
+  bool get isPersonal => channelConfig?.isPersonal ?? false;
+  bool get isConnected => isLan || status?.phase == ChannelConnectionPhase.connected;
+}
+
+class _PeerTarget {
+  final String key;
+  final String label;
+  final Device? device;
+
+  const _PeerTarget({
+    required this.key,
+    required this.label,
+    required this.device,
+  });
+}
+
+/// Dedicated per-channel chat and clipboard tab.
+///
+/// Each configured public channel gets its own isolated room, plus a synthetic
+/// LAN room compatible with official LocalSend's v2 text transfer protocol.
+class ChatTab extends StatefulWidget {
+  const ChatTab({super.key});
+
+  @override
+  State<ChatTab> createState() => _ChatTabState();
+}
+
+class _ChatTabState extends State<ChatTab> with Refena {
+  final _inputController = TextEditingController();
+  final _scrollController = ScrollController();
+  late final FocusNode _inputFocusNode;
+  bool _sending = false;
+  int _lastRenderedMessageCount = 0;
+  String? _lastRenderedRoomId;
+
+  @override
+  void initState() {
+    super.initState();
+    _inputFocusNode = FocusNode(
+      onKeyEvent: (node, event) {
+        if (checkPlatform([TargetPlatform.android, TargetPlatform.iOS])) {
+          return KeyEventResult.ignored;
+        }
+        if (event is KeyDownEvent &&
+            (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+            !HardwareKeyboard.instance.isShiftPressed &&
+            !HardwareKeyboard.instance.isControlPressed &&
+            !HardwareKeyboard.instance.isAltPressed &&
+            !HardwareKeyboard.instance.isMetaPressed) {
+          unawaited(_submitCurrent());
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _inputController.dispose();
+    _scrollController.dispose();
+    _inputFocusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitCurrent() async {
+    final rooms = _readCurrentRooms();
+    final activeRoom = _resolveActiveRoom(rooms, ref.read(chatSelectionProvider));
+    final targets = _buildTargetsForRoom(activeRoom, ref.read(nearbyDevicesProvider));
+    final activeTarget = _resolveActiveTarget(targets, ref.read(chatSelectionProvider));
+    await _sendText(activeRoom, activeTarget);
+  }
+
+  List<_ChatRoom> _buildRooms({
+    required List<ChannelConfig> channels,
+    required Map<String, ChannelConnectionStatus> statuses,
+    required ChannelMessagesState msgState,
+    required List<Device> lanDevices,
+    required List<Device> publicDevices,
+  }) {
+    final rooms = <_ChatRoom>[];
+    for (final ch in channels) {
+      final status = statuses[ch.id] ?? const ChannelConnectionStatus(phase: ChannelConnectionPhase.disconnected);
+      final peerCount = publicDevices.where((d) => d.channels.whereType<SignalingChannel>().any((s) => s.channelConfigId == ch.id)).length;
+      rooms.add(
+        _ChatRoom(
+          id: ch.id,
+          name: ch.name,
+          isLan: false,
+          channelConfig: ch,
+          status: status,
+          onlinePeerCount: peerCount,
+          unreadCount: msgState.unreadCountForRoom(ch.id),
+          latestMessage: msgState.latestMessageForRoom(ch.id),
+        ),
+      );
+    }
+    rooms.add(
+      _ChatRoom(
+        id: lanChatChannelId,
+        name: '局域网',
+        isLan: true,
+        channelConfig: null,
+        status: null,
+        onlinePeerCount: lanDevices.length,
+        unreadCount: msgState.unreadCountForRoom(lanChatChannelId),
+        latestMessage: msgState.latestMessageForRoom(lanChatChannelId),
+      ),
+    );
+    return rooms;
+  }
+
+  List<_ChatRoom> _readCurrentRooms() {
+    final nearbyState = ref.read(nearbyDevicesProvider);
+    return _buildRooms(
+      channels: ref.read(channelsProvider),
+      statuses: ref.read(signalingProvider).statuses,
+      msgState: ref.read(channelMessagesProvider),
+      lanDevices: nearbyState.lanDevices,
+      publicDevices: nearbyState.publicDevices,
+    );
+  }
+
+  _ChatRoom _resolveActiveRoom(List<_ChatRoom> rooms, ChatRoomSelection selection) {
+    final byId = rooms.firstWhereOrNull((r) => r.id == selection.roomId);
+    if (byId != null) {
+      return byId;
+    }
+    final firstConnected = rooms.firstWhereOrNull((r) => !r.isLan && r.isConnected);
+    if (firstConnected != null) {
+      return firstConnected;
+    }
+    return rooms.first;
+  }
+
+  List<_PeerTarget> _buildTargetsForRoom(_ChatRoom room, NearbyDevicesState nearbyState) {
+    final targets = <_PeerTarget>[];
+    if (room.isLan) {
+      for (final device in nearbyState.lanDevices) {
+        targets.add(
+          _PeerTarget(
+            key: 'lan:${device.fingerprint}',
+            label: device.alias,
+            device: device,
+          ),
+        );
+      }
+      return targets;
+    }
+
+    targets.add(
+      _PeerTarget(
+        key: 'all:${room.id}',
+        label: '频道全体（含离线暂存）',
+        device: null,
+      ),
+    );
+    for (final device in nearbyState.publicDevices) {
+      if (device.signalingId == null) continue;
+      final inRoom = device.channels.whereType<SignalingChannel>().any((s) => s.channelConfigId == room.id);
+      if (inRoom) {
+        targets.add(
+          _PeerTarget(
+            key: 'peer:${room.id}:${device.signalingId}',
+            label: device.alias,
+            device: device,
+          ),
+        );
+      }
+    }
+    return targets;
+  }
+
+  _PeerTarget? _resolveActiveTarget(List<_PeerTarget> targets, ChatRoomSelection selection) {
+    if (targets.isEmpty) {
+      return null;
+    }
+    return targets.firstWhereOrNull((t) => t.key == selection.peerKey) ?? targets.first;
+  }
+
+  void _scrollToBottom({bool animated = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      if (animated) {
+        unawaited(
+          _scrollController.animateTo(
+            maxExtent,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          ),
+        );
+      } else {
+        _scrollController.jumpTo(maxExtent);
+      }
+    });
+  }
+
+  Future<void> _sendText(_ChatRoom room, _PeerTarget? target) async {
+    final text = _inputController.text;
+    if (text.trim().isEmpty || _sending) {
+      return;
+    }
+
+    if (room.isLan) {
+      if (target?.device == null) {
+        context.showSnackBar('请先在局域网发现并选择目标设备');
+        return;
+      }
+      setState(() => _sending = true);
+      final error = await sendLanTextMessage(
+        ref: ref,
+        target: target!.device!,
+        text: text,
+        onBackgroundError: (msg) {
+          if (mounted) {
+            context.showSnackBar(msg);
+          }
+        },
+      );
+      if (!mounted) return;
+      setState(() => _sending = false);
+      if (error != null) {
+        context.showSnackBar(error);
+      } else {
+        _inputController.clear();
+        _scrollToBottom();
+      }
+      return;
+    }
+
+    setState(() => _sending = true);
+    final error = await sendChannelTextMessage(
+      ref: ref,
+      channelConfigId: room.id,
+      text: text,
+      kind: ChannelMessageKind.text,
+      targetSignalingId: target?.device?.signalingId,
+      targetFingerprint: target?.device?.fingerprint,
+      storeOffline: true,
+    );
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (error != null) {
+      context.showSnackBar(error);
+    } else {
+      _inputController.clear();
+      _scrollToBottom();
+    }
+  }
+
+  Future<void> _pickAndSendFiles(_ChatRoom room, _PeerTarget? selectedTarget, List<_PeerTarget> allTargets) async {
+    Device? targetDevice = selectedTarget?.device;
+
+    if (room.isLan) {
+      if (targetDevice == null) {
+        context.showSnackBar('当前未发现局域网设备，请先扫描');
+        return;
+      }
+    } else if (targetDevice == null) {
+      final peers = allTargets.where((t) => t.device != null).map((t) => t.device!).toList();
+      if (peers.isEmpty) {
+        context.showSnackBar('当前频道暂无在线设备可接收文件');
+        return;
+      }
+      if (peers.length == 1) {
+        targetDevice = peers.first;
+      } else {
+        targetDevice = await showDialog<Device>(
+          context: context,
+          builder: (dialogContext) => SimpleDialog(
+            title: const Text('选择接收文件的设备'),
+            children: peers
+                .map(
+                  (peer) => SimpleDialogOption(
+                    onPressed: () => Navigator.of(dialogContext).pop(peer),
+                    child: Row(
+                      children: [
+                        Icon(peer.ip != null ? Icons.wifi : Icons.public, size: 18),
+                        const SizedBox(width: 10),
+                        Expanded(child: Text(peer.alias)),
+                        if (peer.ip != null)
+                          const Text(
+                            '同局域网直连',
+                            style: TextStyle(fontSize: 12, color: Colors.green),
+                          ),
+                      ],
+                    ),
+                  ),
+                )
+                .toList(),
+          ),
+        );
+        if (targetDevice == null || !mounted) {
+          return;
+        }
+      }
+    }
+
+    final List<CrossFile> files = [];
+    try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final picked = await android_channel.pickFilesAndroid();
+        if (picked != null) {
+          for (final item in picked) {
+            files.add(await CrossFileConverters.convertFileInfo(item));
+          }
+        }
+      } else {
+        final picked = await openFiles();
+        for (final item in picked) {
+          files.add(await CrossFileConverters.convertXFile(item));
+        }
+      }
+    } on PlatformException catch (e) {
+      if (e.code == 'CANCELED') return;
+      if (mounted) {
+        context.showSnackBar('选择文件失败：${e.message ?? e.code}');
+      }
+      return;
+    } catch (e) {
+      if (mounted) {
+        context.showSnackBar('选择文件失败：$e');
+      }
+      return;
+    }
+
+    if (files.isEmpty || !mounted) {
+      return;
+    }
+
+    if (targetDevice.ip != null) {
+      await ref
+          .notifier(sendProvider)
+          .startSession(
+            target: targetDevice,
+            files: files,
+            background: false,
+          );
+    } else if (targetDevice.signalingId != null) {
+      await sendFilesViaWebRTC(
+        context: context,
+        ref: ref,
+        target: targetDevice,
+        files: files,
+      );
+    }
+  }
+
+  Future<void> _copyMessage(ChannelTextMessage msg) async {
+    ref.read(clipboardSyncProvider).markLocalClipboardKnown(msg.text);
+    await Clipboard.setData(ClipboardData(text: msg.text));
+    if (mounted) {
+      context.showSnackBar('已复制到剪贴板');
+    }
+  }
+
+  Future<void> _openClipboardSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return Consumer(
+          builder: (context, ref) {
+            final msgState = ref.watch(channelMessagesProvider);
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('剪贴板同步设置', style: Theme.of(context).textTheme.titleMedium),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('私人频道自动同步剪贴板'),
+                      subtitle: const Text('仅在「私人频道」生效，共享频道与局域网绝不同步'),
+                      value: msgState.autoClipboardSyncEnabled,
+                      onChanged: (v) async {
+                        await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoClipboardSyncAction(v));
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('自动写入收到的私人剪贴板'),
+                      subtitle: const Text('实时收到私人频道剪贴板更新时自动写入本机'),
+                      value: msgState.autoCopyIncomingClipboard,
+                      onChanged: (v) async {
+                        await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoCopyIncomingClipboardAction(v));
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: () async {
+                            final data = await Clipboard.getData(Clipboard.kTextPlain);
+                            final text = data?.text;
+                            if (text == null || text.trim().isEmpty) {
+                              if (context.mounted) {
+                                context.showSnackBar('本机剪贴板为空');
+                              }
+                              return;
+                            }
+                            ref.read(clipboardSyncProvider).markLocalClipboardKnown(text);
+                            final count = await pushClipboardToPersonalChannels(ref: ref, text: text);
+                            if (context.mounted) {
+                              context.showSnackBar(count > 0 ? '已推送到 $count 个私人频道' : '当前没有已连接的私人频道');
+                            }
+                          },
+                          icon: const Icon(Icons.upload_outlined, size: 18),
+                          label: const Text('立即推送本机剪贴板'),
+                        ),
+                        if (defaultTargetPlatform == TargetPlatform.android)
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final granted = await android_channel.requestNotificationPermissionAndroid();
+                              if (context.mounted) {
+                                context.showSnackBar(granted ? '已开启通知栏一键复制' : '未授予通知权限');
+                              }
+                            },
+                            icon: const Icon(Icons.notifications_outlined, size: 18),
+                            label: const Text('开启通知一键复制'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _confirmClearRoom(_ChatRoom room) {
+    unawaited(
+      showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('清空「${room.name}」记录'),
+          content: const Text('仅清空当前会话的本地消息记录，不影响其他频道。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('清空'),
+            ),
+          ],
+        ),
+      ).then((ok) {
+        if (ok == true && mounted) {
+          ref.redux(channelMessagesProvider).dispatch(ClearRoomMessagesAction(room.id));
+        }
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final channels = ref.watch(channelsProvider);
+    final statuses = ref.watch(signalingProvider.select((s) => s.statuses));
+    final msgState = ref.watch(channelMessagesProvider);
+    final nearbyState = ref.watch(nearbyDevicesProvider);
+    final selection = ref.watch(chatSelectionProvider);
+    final isChatTabActive = ref.watch(homePageControllerProvider.select((s) => s.currentTab == HomeTab.chat));
+
+    final rooms = _buildRooms(
+      channels: channels,
+      statuses: statuses,
+      msgState: msgState,
+      lanDevices: nearbyState.lanDevices,
+      publicDevices: nearbyState.publicDevices,
+    );
+    final activeRoom = _resolveActiveRoom(rooms, selection);
+    final targets = _buildTargetsForRoom(activeRoom, nearbyState);
+    final activeTarget = _resolveActiveTarget(targets, selection);
+    final messages = msgState.messagesForRoom(activeRoom.id);
+
+    if (isChatTabActive && activeRoom.unreadCount > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.redux(channelMessagesProvider).dispatch(MarkRoomMessagesReadAction(activeRoom.id));
+        }
+      });
+    }
+
+    if (_lastRenderedRoomId != activeRoom.id) {
+      _lastRenderedRoomId = activeRoom.id;
+      _lastRenderedMessageCount = messages.length;
+      _scrollToBottom(animated: false);
+    } else if (messages.length > _lastRenderedMessageCount) {
+      _lastRenderedMessageCount = messages.length;
+      _scrollToBottom(animated: true);
+    } else {
+      _lastRenderedMessageCount = messages.length;
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 720;
+        final chatPane = _buildChatPane(
+          context: context,
+          room: activeRoom,
+          targets: targets,
+          activeTarget: activeTarget,
+          messages: messages,
+        );
+
+        if (isWide) {
+          return Row(
+            children: [
+              SizedBox(
+                width: 250,
+                child: _buildRoomListPane(context, rooms, activeRoom.id),
+              ),
+              const VerticalDivider(width: 1),
+              Expanded(child: chatPane),
+            ],
+          );
+        }
+
+        return Column(
+          children: [
+            _buildCompactRoomBar(context, rooms, activeRoom.id),
+            const Divider(height: 1),
+            Expanded(child: chatPane),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildRoomListPane(BuildContext context, List<_ChatRoom> rooms, String activeRoomId) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 8, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text('聊天频道', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+              ),
+              IconButton(
+                tooltip: '剪贴板同步设置',
+                icon: const Icon(Icons.content_paste_go_outlined, size: 20),
+                onPressed: _openClipboardSettings,
+              ),
+              IconButton(
+                tooltip: '管理频道',
+                icon: const Icon(Icons.settings_outlined, size: 20),
+                onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+            itemCount: rooms.length,
+            itemBuilder: (context, index) {
+              final room = rooms[index];
+              final selected = room.id == activeRoomId;
+              final (icon, dotColor) = _roomVisuals(room, colorScheme);
+              final preview = room.latestMessage?.text.replaceAll('\n', ' ') ?? (room.isLan ? '兼容原版 LocalSend 文本传输' : '暂无消息');
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: ListTile(
+                  selected: selected,
+                  selectedTileColor: colorScheme.primaryContainer.withValues(alpha: 0.45),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  leading: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      CircleAvatar(
+                        radius: 18,
+                        backgroundColor: selected ? colorScheme.primary.withValues(alpha: 0.16) : colorScheme.surfaceContainerHighest,
+                        child: Icon(icon, size: 18, color: dotColor),
+                      ),
+                      Positioned(
+                        right: -1,
+                        bottom: -1,
+                        child: Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: dotColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Theme.of(context).scaffoldBackgroundColor, width: 1.5),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  title: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          room.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: selected ? FontWeight.w600 : FontWeight.w500),
+                        ),
+                      ),
+                      if (room.unreadCount > 0) Badge.count(count: room.unreadCount),
+                    ],
+                  ),
+                  subtitle: Text(
+                    preview,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  onTap: () => ref.notifier(chatSelectionProvider).selectRoom(room.id),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompactRoomBar(BuildContext context, List<_ChatRoom> rooms, String activeRoomId) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: 54,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        itemCount: rooms.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final room = rooms[index];
+          final selected = room.id == activeRoomId;
+          final (icon, dotColor) = _roomVisuals(room, colorScheme);
+          return ChoiceChip(
+            selected: selected,
+            avatar: Badge.count(
+              count: room.unreadCount,
+              isLabelVisible: room.unreadCount > 0,
+              child: Icon(icon, size: 16, color: dotColor),
+            ),
+            label: Text(room.name),
+            onSelected: (_) => ref.notifier(chatSelectionProvider).selectRoom(room.id),
+          );
+        },
+      ),
+    );
+  }
+
+  (IconData, Color) _roomVisuals(_ChatRoom room, ColorScheme colorScheme) {
+    if (room.isLan) {
+      return (Icons.wifi, room.onlinePeerCount > 0 ? Colors.blue : Colors.grey);
+    }
+    final icon = room.isPersonal ? Icons.shield_outlined : Icons.group_outlined;
+    final color = switch (room.status?.phase) {
+      ChannelConnectionPhase.connected => Colors.green,
+      ChannelConnectionPhase.connecting => Colors.orange,
+      ChannelConnectionPhase.authFailed || ChannelConnectionPhase.error => Colors.redAccent,
+      _ => Colors.grey,
+    };
+    return (icon, color);
+  }
+
+  Widget _buildChatPane({
+    required BuildContext context,
+    required _ChatRoom room,
+    required List<_PeerTarget> targets,
+    required _PeerTarget? activeTarget,
+    required List<ChannelTextMessage> messages,
+  }) {
+    final (bannerLabel, bannerColor, bannerIcon) = room.isLan
+        ? ('局域网直连 · 兼容原版 LocalSend', Colors.blue, Icons.wifi)
+        : room.isPersonal
+        ? ('私人频道 · 端到端加密', Colors.teal, Icons.shield_outlined)
+        : ('共享频道 · 绝不同步剪贴板', Colors.orange.shade800, Icons.group_outlined);
+
+    return Column(
+      children: [
+        // Room Header
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            room.name,
+                            style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: bannerColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(bannerIcon, size: 13, color: bannerColor),
+                              const SizedBox(width: 4),
+                              Text(
+                                bannerLabel,
+                                style: TextStyle(fontSize: 11, color: bannerColor, fontWeight: FontWeight.w500),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (!room.isLan && !room.isConnected)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          room.status?.errorMessage ?? '当前频道未连接，消息将暂无法发送',
+                          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '剪贴板同步设置',
+                icon: const Icon(Icons.content_paste_go_outlined),
+                onPressed: _openClipboardSettings,
+              ),
+              if (messages.isNotEmpty)
+                IconButton(
+                  tooltip: '清空当前会话记录',
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                  onPressed: () => _confirmClearRoom(room),
+                ),
+            ],
+          ),
+        ),
+        // Target Peer Selector Strip
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+          child: targets.isEmpty
+              ? Row(
+                  children: [
+                    const Icon(Icons.info_outline, size: 16, color: Colors.grey),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text('未发现局域网设备', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => unawaited(context.global.dispatchAsync(StartSmartScan())),
+                      icon: const Icon(Icons.sync, size: 16),
+                      label: const Text('扫描'),
+                    ),
+                  ],
+                )
+              : SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      const Text('发给：', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                      const SizedBox(width: 4),
+                      ...targets.map((target) {
+                        final selected = target.key == activeTarget?.key;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(target.label, style: const TextStyle(fontSize: 12)),
+                            selected: selected,
+                            onSelected: (_) {
+                              ref.notifier(chatSelectionProvider).selectRoom(room.id, peerKey: target.key);
+                            },
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+        ),
+        const Divider(height: 1),
+        // Message List
+        Expanded(
+          child: messages.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          room.isLan ? Icons.wifi : Icons.chat_bubble_outline,
+                          size: 46,
+                          color: Colors.grey.withValues(alpha: 0.6),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          room.isLan ? '在下方直接发字或传文件给局域网设备' : '在「${room.name}」开始发送消息',
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          room.isLan ? '发送纯文本走 LocalSend v2 协议，兼容原版接收端；\n若对方未开启快速保存，对方会弹出确认框。' : '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n也可点击左下角回形针直接发送文件。',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) => _MessageBubble(
+                    message: messages[index],
+                    onCopy: () => _copyMessage(messages[index]),
+                  ),
+                ),
+        ),
+        const Divider(height: 1),
+        // Sticky Composer
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: '选择文件发送',
+                  onPressed: () => unawaited(_pickAndSendFiles(room, activeTarget, targets)),
+                  icon: const Icon(Icons.attach_file),
+                ),
+                IconButton(
+                  tooltip: '粘贴剪贴板',
+                  onPressed: () async {
+                    final data = await Clipboard.getData(Clipboard.kTextPlain);
+                    final text = data?.text;
+                    if (text != null && text.isNotEmpty) {
+                      final next = _inputController.text.isEmpty ? text : '${_inputController.text}$text';
+                      _inputController.value = TextEditingValue(
+                        text: next,
+                        selection: TextSelection.collapsed(offset: next.length),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.paste),
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: _inputController,
+                    focusNode: _inputFocusNode,
+                    minLines: 1,
+                    maxLines: 4,
+                    textInputAction: checkPlatform([TargetPlatform.android, TargetPlatform.iOS]) ? TextInputAction.newline : TextInputAction.none,
+                    decoration: InputDecoration(
+                      hintText: room.isLan
+                          ? (activeTarget != null ? '发送给 ${activeTarget.label}...' : '等待发现局域网设备...')
+                          : '发消息到「${room.name}」${checkPlatform([TargetPlatform.android, TargetPlatform.iOS]) ? '' : '（Enter 发送，Shift+Enter 换行）'}',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(20)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  tooltip: '发送',
+                  onPressed: _sending ? null : () => unawaited(_sendText(room, activeTarget)),
+                  icon: _sending
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.send),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MessageBubble extends StatelessWidget {
+  final ChannelTextMessage message;
+  final VoidCallback onCopy;
+
+  const _MessageBubble({
+    required this.message,
+    required this.onCopy,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isOutgoing = message.outgoing;
+    final timeText = SystemDateTimeFormatter.dateTime(context, message.createdAt.toLocal());
+    final bubbleColor = isOutgoing ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest;
+
+    return Align(
+      alignment: isOutgoing ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          decoration: BoxDecoration(
+            color: bubbleColor,
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(14),
+              topRight: const Radius.circular(14),
+              bottomLeft: Radius.circular(isOutgoing ? 14 : 4),
+              bottomRight: Radius.circular(isOutgoing ? 4 : 14),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    isOutgoing ? '我' : message.senderAlias,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  if (message.isClipboard)
+                    const Text(
+                      '剪贴板',
+                      style: TextStyle(fontSize: 11, color: Colors.teal, fontWeight: FontWeight.w600),
+                    ),
+                  if (message.offlineReplayed)
+                    const Text(
+                      '离线',
+                      style: TextStyle(fontSize: 11, color: Colors.orange, fontWeight: FontWeight.w600),
+                    ),
+                  Text(
+                    timeText,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              SelectableText(message.text),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: onCopy,
+                  icon: const Icon(Icons.copy, size: 14),
+                  label: const Text('复制', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -27,18 +27,22 @@ class SendTabVm {
   final SendMode sendMode;
   final List<CrossFile> selectedFiles;
   final List<String> localIps;
+  final List<Device> lanDevices;
+  final List<Device> publicDevices;
   final Iterable<Device> nearbyDevices;
   final List<FavoriteDevice> favoriteDevices;
   final Future<void> Function(BuildContext context) onTapAddress;
   final Future<void> Function(BuildContext context) onTapFavorite;
   final Future<void> Function(BuildContext context, SendMode mode) onTapSendMode;
-  final Future<void> Function(BuildContext context, Device device) onTapDevice;
+  final Future<void> Function(BuildContext context, Device device, {bool forceWan}) onTapDevice;
   final Future<void> Function(BuildContext context, Device device) onTapDeviceMultiSend;
 
   const SendTabVm({
     required this.sendMode,
     required this.selectedFiles,
     required this.localIps,
+    required this.lanDevices,
+    required this.publicDevices,
     required this.nearbyDevices,
     required this.favoriteDevices,
     required this.onTapAddress,
@@ -53,13 +57,18 @@ final sendTabVmProvider = ViewProvider((ref) {
   final sendMode = ref.watch(settingsProvider.select((s) => s.sendMode));
   final selectedFiles = ref.watch(selectedSendingFilesProvider);
   final localIps = ref.watch(localIpProvider).localIps;
-  final nearbyDevices = ref.watch(nearbyDevicesProvider).allDevices.values;
+  final nearbyState = ref.watch(nearbyDevicesProvider);
+  final lanDevices = nearbyState.lanDevices;
+  final publicDevices = nearbyState.publicDevices;
+  final nearbyDevices = nearbyState.allDevices.values;
   final favoriteDevices = ref.watch(favoritesProvider);
 
   return SendTabVm(
     sendMode: sendMode,
     selectedFiles: selectedFiles,
     localIps: localIps,
+    lanDevices: lanDevices,
+    publicDevices: publicDevices,
     nearbyDevices: nearbyDevices,
     favoriteDevices: favoriteDevices,
     onTapAddress: (context) async {
@@ -143,7 +152,7 @@ final sendTabVmProvider = ViewProvider((ref) {
         ref.notifier(sendProvider).clearAllSessions();
       }
     },
-    onTapDevice: (context, device) async {
+    onTapDevice: (context, device, {bool forceWan = false}) async {
       var files = selectedFiles;
       if (files.isEmpty) {
         await AddFileDialog.open(
@@ -158,7 +167,14 @@ final sendTabVmProvider = ViewProvider((ref) {
         return;
       }
 
-      if (device.ip != null) {
+      if (forceWan && device.signalingId != null) {
+        await sendFilesViaWebRTC(
+          context: context,
+          ref: ref,
+          target: device,
+          files: files,
+        );
+      } else if (device.ip != null) {
         await ref
             .notifier(sendProvider)
             .startSession(

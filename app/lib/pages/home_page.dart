@@ -7,9 +7,11 @@ import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/tabs/channels_tab.dart';
+import 'package:localsend_app/pages/tabs/chat_tab.dart';
 import 'package:localsend_app/pages/tabs/receive_tab.dart';
 import 'package:localsend_app/pages/tabs/send_tab.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
+import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/util/native/cross_file_converters.dart';
@@ -21,6 +23,7 @@ import 'package:refena_flutter/refena_flutter.dart';
 enum HomeTab {
   receive(Icons.wifi),
   send(Icons.send),
+  chat(Icons.chat_bubble_outline),
   channels(Icons.cloud_outlined),
   settings(Icons.settings)
   ;
@@ -35,6 +38,8 @@ enum HomeTab {
         return t.receiveTab.title;
       case HomeTab.send:
         return t.sendTab.title;
+      case HomeTab.chat:
+        return '聊天';
       case HomeTab.channels:
         return '频道';
       case HomeTab.settings:
@@ -77,6 +82,7 @@ class _HomePageState extends State<HomePage> with Refena {
   Widget build(BuildContext context) {
     Translations.of(context); // rebuild on locale change
     final vm = context.watch(homePageControllerProvider);
+    final unreadChatCount = context.watch(channelMessagesProvider.select((s) => s.unreadCount));
 
     return DropTarget(
       onDragEntered: (_) {
@@ -138,7 +144,11 @@ class _HomePageState extends State<HomePage> with Refena {
                       destinations: HomeTab.values.map((tab) {
                         return NavigationRailDestination(
                           // The initial tab, not the current one: the tab is only set after the first frame.
-                          icon: _RailIcon(icon: tab.icon, autofocus: tab == widget.initialTab),
+                          icon: _RailIcon(
+                            icon: tab.icon,
+                            autofocus: tab == widget.initialTab,
+                            badgeCount: tab == HomeTab.chat ? unreadChatCount : 0,
+                          ),
                           label: Text(tab.label),
                         );
                       }).toList(),
@@ -153,6 +163,7 @@ class _HomePageState extends State<HomePage> with Refena {
                       children: const [
                         ReceiveTab(),
                         SendTab(),
+                        ChatTab(),
                         ChannelsTab(),
                         SettingsTab(),
                       ],
@@ -181,7 +192,10 @@ class _HomePageState extends State<HomePage> with Refena {
                     selectedIndex: vm.currentTab.index,
                     onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
                     destinations: HomeTab.values.map((tab) {
-                      return NavigationDestination(icon: Icon(tab.icon), label: tab.label);
+                      final icon = tab == HomeTab.chat
+                          ? Badge.count(count: unreadChatCount, isLabelVisible: unreadChatCount > 0, child: Icon(tab.icon))
+                          : Icon(tab.icon);
+                      return NavigationDestination(icon: icon, label: tab.label);
                     }).toList(),
                   )
                 : null,
@@ -195,12 +209,13 @@ class _HomePageState extends State<HomePage> with Refena {
 /// [NavigationRail] has no focus style, so on TV the icon draws the ring around the indicator it is centered in.
 class _RailIcon extends StatefulWidget {
   final IconData icon;
+  final int badgeCount;
 
   /// On TV, focuses this item when the page opens with nothing focused, so that the first key press starts from the menu.
   /// Otherwise the first Down goes to the topmost control, such as the History button of the Receive tab.
   final bool autofocus;
 
-  const _RailIcon({required this.icon, required this.autofocus});
+  const _RailIcon({required this.icon, required this.autofocus, this.badgeCount = 0});
 
   @override
   State<_RailIcon> createState() => _RailIconState();
@@ -227,7 +242,13 @@ class _RailIconState extends State<_RailIcon> {
       height: 32,
       child: TvFocusRing(
         shape: const StadiumBorder(),
-        child: Center(child: Icon(widget.icon)),
+        child: Center(
+          child: Badge.count(
+            count: widget.badgeCount,
+            isLabelVisible: widget.badgeCount > 0,
+            child: Icon(widget.icon),
+          ),
+        ),
       ),
     );
   }

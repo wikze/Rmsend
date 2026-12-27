@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/model/state/server/receive_session_state.dart';
 import 'package:localsend_app/model/state/server/receiving_file.dart';
 import 'package:localsend_app/pages/home_page.dart';
@@ -17,6 +18,7 @@ import 'package:localsend_app/provider/logging/discovery_logs_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/server/server_utils.dart';
+import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/selection/selected_receiving_files_provider.dart';
@@ -163,6 +165,7 @@ class ReceiveController {
 
     final message = server.getState().session?.message;
     if (message != null) {
+      final currentSession = server.getState().session!;
       // Message already received
       await server.ref
           .redux(receiveHistoryProvider)
@@ -175,8 +178,28 @@ class ReceiveController {
               savedToGallery: false,
               isMessage: true,
               fileSize: utf8.encode(message).length,
-              senderAlias: server.getState().session!.senderAlias,
+              senderAlias: currentSession.senderAlias,
               timestamp: DateTime.now().toUtc(),
+            ),
+          );
+      server.ref
+          .redux(channelMessagesProvider)
+          .dispatch(
+            AddChannelTextMessageAction(
+              ChannelTextMessage(
+                id: const Uuid().v4(),
+                channelConfigId: lanChatChannelId,
+                channelName: '局域网',
+                isPersonalChannel: false,
+                senderAlias: currentSession.senderAlias,
+                senderFingerprint: currentSession.sender.fingerprint,
+                isClipboard: false,
+                text: message,
+                createdAt: DateTime.now(),
+                outgoing: false,
+                offlineReplayed: false,
+                isRead: false,
+              ),
             ),
           );
     }

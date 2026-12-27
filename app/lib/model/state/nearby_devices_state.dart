@@ -36,6 +36,28 @@ class NearbyDevicesState with NearbyDevicesStateMappable {
     }
     return allDevices;
   }
+
+  /// Devices discovered on the local network (direct HTTP/HTTPS).
+  List<Device> get lanDevices => devices.values.toList();
+
+  /// Devices discovered through signaling channels, merged by fingerprint.
+  /// If a device is also reachable on the local network, its LAN address
+  /// (`ip`, `port`, `https`) is merged in so callers can prefer LAN transfer.
+  List<Device> get publicDevices {
+    final Map<String, Device> merged = {};
+    for (final peerSet in signalingDevices.values) {
+      for (final device in peerSet) {
+        final existing = merged[device.fingerprint];
+        if (existing != null) {
+          merged[device.fingerprint] = existing.merge(device);
+        } else {
+          final lanMatch = devices[device.fingerprint];
+          merged[device.fingerprint] = lanMatch != null ? lanMatch.merge(device) : device;
+        }
+      }
+    }
+    return merged.values.toList();
+  }
 }
 
 extension on Device {

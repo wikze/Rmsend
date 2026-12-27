@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
-import 'package:localsend_app/pages/channel_messages_page.dart';
+import 'package:localsend_app/pages/home_page.dart';
+import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
@@ -12,7 +13,6 @@ import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:nanoid2/nanoid2.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:refena_flutter/refena_flutter.dart';
-import 'package:routerino/routerino.dart';
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
@@ -208,9 +208,9 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                 ),
               ),
               Tooltip(
-                message: '消息与剪贴板',
+                message: '聊天与剪贴板',
                 child: CustomIconButton(
-                  onPressed: () async => await context.push(() => const ChannelMessagesPage()),
+                  onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat)),
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: [
@@ -373,6 +373,14 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
+                        TextButton.icon(
+                          onPressed: () {
+                            ref.notifier(chatSelectionProvider).selectRoom(channel.id);
+                            ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat));
+                          },
+                          icon: const Icon(Icons.chat_bubble_outline, size: 18),
+                          label: const Text('聊天'),
+                        ),
                         TextButton.icon(
                           onPressed: () => _openShareDialog(channel),
                           icon: const Icon(Icons.qr_code_2, size: 18),

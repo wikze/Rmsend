@@ -1,13 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:collection/collection.dart';
 import 'package:dart_mappable/dart_mappable.dart';
+import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
+import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
+import 'package:localsend_isolates/model/device.dart';
+import 'package:localsend_isolates/model/file_type.dart';
+import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/crypto.dart' as crypto;
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:refena_flutter/refena_flutter.dart';
@@ -18,8 +24,31 @@ part 'channel_messages_provider.mapper.dart';
 const _uuid = Uuid();
 const _maxChannelMessages = 100;
 
+/// Synthetic room ID for direct LAN text messages (compatible with official LocalSend).
+const lanChatChannelId = '__lan__';
+
 /// Maximum plaintext UTF-8 size so AEAD tag + base64 stays within the server's 64 KiB cap.
 const maxChannelTextUtf8Bytes = 48 * 1024;
+
+class ChatRoomSelection {
+  final String? roomId;
+  final String? peerKey;
+
+  const ChatRoomSelection({this.roomId, this.peerKey});
+}
+
+final chatSelectionProvider = NotifierProvider<ChatSelectionNotifier, ChatRoomSelection>((ref) {
+  return ChatSelectionNotifier();
+});
+
+class ChatSelectionNotifier extends Notifier<ChatRoomSelection> {
+  @override
+  ChatRoomSelection init() => const ChatRoomSelection();
+
+  void selectRoom(String roomId, {String? peerKey}) {
+    state = ChatRoomSelection(roomId: roomId, peerKey: peerKey);
+  }
+}
 
 @MappableClass()
 class ChannelMessagesState with ChannelMessagesStateMappable {
@@ -35,6 +64,13 @@ class ChannelMessagesState with ChannelMessagesStateMappable {
   });
 
   int get unreadCount => messages.where((m) => !m.outgoing && !m.isRead).length;
+
+  int unreadCountForRoom(String roomId) => messages.where((m) => m.channelConfigId == roomId && !m.outgoing && !m.isRead).length;
+
+  /// Returns messages belonging to [roomId] in chronological order (oldest first).
+  List<ChannelTextMessage> messagesForRoom(String roomId) => messages.where((m) => m.channelConfigId == roomId).toList().reversed.toList();
+
+  ChannelTextMessage? latestMessageForRoom(String roomId) => messages.firstWhereOrNull((m) => m.channelConfigId == roomId);
 }
 
 final channelMessagesProvider = ReduxProvider<ChannelMessagesService, ChannelMessagesState>((ref) {
@@ -90,6 +126,37 @@ class MarkAllChannelMessagesReadAction extends ReduxAction<ChannelMessagesServic
 class ClearChannelMessagesAction extends ReduxAction<ChannelMessagesService, ChannelMessagesState> {
   @override
   ChannelMessagesState reduce() => state.copyWith(messages: const []);
+}
+
+class MarkRoomMessagesReadAction extends ReduxAction<ChannelMessagesService, ChannelMessagesState> {
+  final String roomId;
+
+  MarkRoomMessagesReadAction(this.roomId);
+
+  @override
+  ChannelMessagesState reduce() {
+    if (state.unreadCountForRoom(roomId) == 0) {
+      return state;
+    }
+    return state.copyWith(
+      messages: state.messages.map((m) => m.channelConfigId == roomId && !m.isRead ? m.copyWith(isRead: true) : m).toList(),
+    );
+  }
+}
+
+class ClearRoomMessagesAction extends ReduxAction<ChannelMessagesService, ChannelMessagesState> {
+  final String roomId;
+
+  ClearRoomMessagesAction(this.roomId);
+
+  @override
+  ChannelMessagesState reduce() {
+    final next = state.messages.where((m) => m.channelConfigId != roomId).toList();
+    if (next.length == state.messages.length) {
+      return state;
+    }
+    return state.copyWith(messages: next);
+  }
 }
 
 class SetAutoClipboardSyncAction extends AsyncReduxAction<ChannelMessagesService, ChannelMessagesState> {
@@ -241,4 +308,110 @@ Future<int> pushClipboardToPersonalChannels({
     }
   }
   return sentCount;
+}
+
+/// Sends a text message over the local network (v2 HTTP `.txt` protocol, compatible with official LocalSend).
+///
+/// The message is added to the [lanChatChannelId] room immediately so the chat UI stays responsive
+/// even if the receiver has not enabled quick-save. Background send errors are reported via [onBackgroundError].
+/// Returns `null` if dispatched successfully, or an immediate validation error string.
+Future<String?> sendLanTextMessage({
+  required Ref ref,
+  required Device target,
+  required String text,
+  void Function(String error)? onBackgroundError,
+}) async {
+  if (text.trim().isEmpty) {
+    return '内容不能为空';
+  }
+  if (target.ip == null) {
+    return '目标设备缺少局域网地址';
+  }
+
+  final bytes = utf8.encode(text);
+  final crossFile = CrossFile(
+    name: '${_uuid.v4()}.txt',
+    fileType: FileType.text,
+    size: bytes.length,
+    thumbnail: null,
+    asset: null,
+    path: null,
+    bytes: bytes,
+    lastModified: null,
+    lastAccessed: null,
+  );
+
+  final ownAlias = ref.read(deviceFullInfoProvider).alias;
+  final ownFingerprint = ref.read(securityProvider).certificateHash;
+
+  ref
+      .redux(channelMessagesProvider)
+      .dispatch(
+        AddChannelTextMessageAction(
+          ChannelTextMessage(
+            id: _uuid.v4(),
+            channelConfigId: lanChatChannelId,
+            channelName: '局域网 → ${target.alias}',
+            isPersonalChannel: false,
+            senderAlias: ownAlias,
+            senderFingerprint: ownFingerprint,
+            isClipboard: false,
+            text: text,
+            createdAt: DateTime.now(),
+            outgoing: true,
+            offlineReplayed: false,
+            isRead: true,
+          ),
+        ),
+      );
+
+  unawaited(
+    _runLanTextSend(
+      ref: ref,
+      target: target,
+      crossFile: crossFile,
+      onBackgroundError: onBackgroundError,
+    ),
+  );
+  return null;
+}
+
+Future<void> _runLanTextSend({
+  required Ref ref,
+  required Device target,
+  required CrossFile crossFile,
+  void Function(String error)? onBackgroundError,
+}) async {
+  final beforeIds = ref.read(sendProvider).keys.toSet();
+  try {
+    await ref
+        .notifier(sendProvider)
+        .startSession(
+          target: target,
+          files: [crossFile],
+          background: true,
+        );
+  } catch (e) {
+    onBackgroundError?.call('局域网文本发送失败：$e');
+    return;
+  }
+
+  final afterSessions = ref.read(sendProvider);
+  for (final entry in afterSessions.entries) {
+    if (beforeIds.contains(entry.key)) {
+      continue;
+    }
+    final status = entry.value.status;
+    final error = switch (status) {
+      SessionStatus.declined => '对方拒绝接收文本（${target.alias}）',
+      SessionStatus.recipientBusy => '对方正忙（${target.alias}）',
+      SessionStatus.tooManyAttempts => '尝试次数过多（${target.alias}）',
+      SessionStatus.finishedWithErrors => entry.value.errorMessage ?? '局域网发送出错（${target.alias}）',
+      _ => null,
+    };
+    if (error != null) {
+      ref.notifier(sendProvider).closeSession(entry.key);
+      onBackgroundError?.call(error);
+    }
+  }
 }

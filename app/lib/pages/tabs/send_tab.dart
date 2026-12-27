@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/send_mode.dart';
-import 'package:localsend_app/pages/channel_messages_page.dart';
 import 'package:localsend_app/pages/device_details_page.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
@@ -11,6 +10,7 @@ import 'package:localsend_app/pages/selected_files_page.dart';
 import 'package:localsend_app/pages/tabs/send_tab_vm.dart';
 import 'package:localsend_app/pages/troubleshoot_page.dart';
 import 'package:localsend_app/provider/animation_provider.dart';
+import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
@@ -44,8 +44,22 @@ import 'package:routerino/routerino.dart';
 const _horizontalPadding = 15.0;
 final pickerOptions = FilePickerOption.getOptionsForPlatform();
 
-class SendTab extends StatelessWidget {
+enum _SendNetworkScope {
+  lan,
+  public,
+}
+
+class SendTab extends StatefulWidget {
   const SendTab();
+
+  @override
+  State<SendTab> createState() => _SendTabState();
+}
+
+class _SendTabState extends State<SendTab> {
+  _SendNetworkScope _scope = _SendNetworkScope.lan;
+  bool _forceWan = false;
+  String? _selectedChannelFilterId;
 
   @override
   Widget build(BuildContext context) {
@@ -56,10 +70,45 @@ class SendTab extends StatelessWidget {
         final sizingInformation = SizingInformation(MediaQuery.sizeOf(context).width);
         final buttonWidth = sizingInformation.isDesktop ? BigButton.desktopWidth : BigButton.mobileWidth;
         final ref = context.ref;
+        final channels = ref.watch(channelsProvider);
+        final enabledChannels = channels.where((c) => c.enabled).toList();
+        final signalingStatuses = ref.watch(signalingProvider.select((s) => s.statuses));
+        final connectedCount = signalingStatuses.values.where((st) => st.phase == ChannelConnectionPhase.connected).length;
+
+        final filteredPublicDevices = _selectedChannelFilterId == null
+            ? vm.publicDevices
+            : vm.publicDevices
+                  .where((d) => d.channels.whereType<SignalingChannel>().any((c) => c.channelConfigId == _selectedChannelFilterId))
+                  .toList();
+
         return ResponsiveListView(
           padding: EdgeInsets.zero,
           children: [
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding),
+              child: Center(
+                child: SegmentedButton<_SendNetworkScope>(
+                  segments: [
+                    ButtonSegment(
+                      value: _SendNetworkScope.lan,
+                      icon: const Icon(Icons.wifi),
+                      label: Text('局域网 (${vm.lanDevices.length})'),
+                    ),
+                    ButtonSegment(
+                      value: _SendNetworkScope.public,
+                      icon: const Icon(Icons.public),
+                      label: Text('公网 (${vm.publicDevices.length})'),
+                    ),
+                  ],
+                  selected: {_scope},
+                  onSelectionChanged: (selection) {
+                    setState(() => _scope = selection.first);
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
             if (vm.selectedFiles.isEmpty) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding),
@@ -173,83 +222,247 @@ class SendTab extends StatelessWidget {
                 ),
               ),
             ],
-            Row(
-              children: [
-                const SizedBox(width: _horizontalPadding),
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    child: Text(t.sendTab.nearbyDevices, style: Theme.of(context).textTheme.titleMedium),
+            if (_scope == _SendNetworkScope.lan) ...[
+              Row(
+                children: [
+                  const SizedBox(width: _horizontalPadding),
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Text('局域网设备', style: Theme.of(context).textTheme.titleMedium),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  _ScanButton(
+                    ips: vm.localIps,
+                  ),
+                  Tooltip(
+                    message: t.sendTab.manualSending,
+                    child: CustomIconButton(
+                      onPressed: () async => vm.onTapAddress(context),
+                      child: const Icon(Icons.ads_click),
+                    ),
+                  ),
+                  Tooltip(
+                    message: t.dialogs.favoriteDialog.title,
+                    child: CustomIconButton(
+                      onPressed: () async => await vm.onTapFavorite(context),
+                      child: const Icon(Icons.favorite),
+                    ),
+                  ),
+                  const _MessagesButton(initialRoomId: lanChatChannelId),
+                  _SendModeButton(
+                    onSelect: (mode) async => vm.onTapSendMode(context, mode),
+                  ),
+                ],
+              ),
+              if (vm.lanDevices.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
+                  child: Opacity(
+                    opacity: 0.3,
+                    child: DevicePlaceholderListTile(),
                   ),
                 ),
-                const SizedBox(width: 10),
-                _ScanButton(
-                  ips: vm.localIps,
-                ),
-                Tooltip(
-                  message: t.sendTab.manualSending,
-                  child: CustomIconButton(
-                    onPressed: () async => vm.onTapAddress(context),
-                    child: const Icon(Icons.ads_click),
+              ...vm.lanDevices.map((device) {
+                final favoriteEntry = vm.favoriteDevices.findDevice(device);
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
+                  child: Hero(
+                    tag: 'lan-device-${device.ip ?? device.fingerprint}',
+                    child: vm.sendMode == SendMode.multiple
+                        ? _MultiSendDeviceListTile(
+                            device: device,
+                            isFavorite: favoriteEntry != null,
+                            nameOverride: favoriteEntry?.alias,
+                            vm: vm,
+                          )
+                        : DeviceListTile(
+                            device: device,
+                            isFavorite: favoriteEntry != null,
+                            nameOverride: favoriteEntry?.alias,
+                            onMessageTap: () {
+                              ref.notifier(chatSelectionProvider).selectRoom(lanChatChannelId, peerKey: 'lan:${device.fingerprint}');
+                              ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat));
+                            },
+                            onDetailsTap: () async => await context.push(() => DeviceDetailsPage(device: device)),
+                            onTap: () async => await vm.onTapDevice(context, device, forceWan: false),
+                          ),
                   ),
-                ),
-                Tooltip(
-                  message: t.dialogs.favoriteDialog.title,
-                  child: CustomIconButton(
-                    onPressed: () async => await vm.onTapFavorite(context),
-                    child: const Icon(Icons.favorite),
-                  ),
-                ),
-                const _MessagesButton(),
-                const _ChannelsButton(),
-                _SendModeButton(
-                  onSelect: (mode) async => vm.onTapSendMode(context, mode),
-                ),
-              ],
-            ),
-            if (vm.nearbyDevices.isEmpty)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
-                child: Opacity(
-                  opacity: 0.3,
-                  child: DevicePlaceholderListTile(),
+                );
+              }),
+              const SizedBox(height: 10),
+              Center(
+                child: TextButton(
+                  onPressed: () async {
+                    await context.push(() => const TroubleshootPage());
+                  },
+                  child: Text(t.troubleshootPage.title),
                 ),
               ),
-            ...vm.nearbyDevices.map((device) {
-              final favoriteEntry = vm.favoriteDevices.findDevice(device);
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
-                child: Hero(
-                  tag: 'device-${device.ip ?? device.signalingId ?? device.fingerprint}',
-                  child: vm.sendMode == SendMode.multiple
-                      ? _MultiSendDeviceListTile(
-                          device: device,
-                          isFavorite: favoriteEntry != null,
-                          nameOverride: favoriteEntry?.alias,
-                          vm: vm,
-                        )
-                      : DeviceListTile(
-                          device: device,
-                          isFavorite: favoriteEntry != null,
-                          nameOverride: favoriteEntry?.alias,
-                          onMessageTap: device.signalingId != null
-                              ? () async => await showQuickSendTextDialog(context: context, ref: ref, target: device)
-                              : null,
-                          onDetailsTap: () async => await context.push(() => DeviceDetailsPage(device: device)),
-                          onTap: () async => await vm.onTapDevice(context, device),
+            ] else ...[
+              Row(
+                children: [
+                  const SizedBox(width: _horizontalPadding),
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Text('公网设备', style: Theme.of(context).textTheme.titleMedium),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  const _MessagesButton(),
+                  const _ChannelsButton(),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: _horizontalPadding, right: _horizontalPadding, bottom: 10),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '已连接 $connectedCount / ${channels.length} 个频道',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
+                    ),
+                    Tooltip(
+                      message: '默认情况下，同局域网在线的设备发送文件会优先走局域网直连以节省服务器流量；开启后将强制走公网 WebRTC/TURN。',
+                      child: FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          _forceWan ? Icons.public : Icons.savings_outlined,
+                          size: 16,
                         ),
+                        label: Text(_forceWan ? '强制走公网' : '优先局域网省流量'),
+                        selected: _forceWan,
+                        onSelected: (selected) {
+                          setState(() => _forceWan = selected);
+                        },
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
+                      child: const Text('管理频道'),
+                    ),
+                  ],
                 ),
-              );
-            }),
-            const SizedBox(height: 10),
-            Center(
-              child: TextButton(
-                onPressed: () async {
-                  await context.push(() => const TroubleshootPage());
-                },
-                child: Text(t.troubleshootPage.title),
               ),
-            ),
+              if (enabledChannels.length > 1)
+                Padding(
+                  padding: const EdgeInsets.only(left: _horizontalPadding, right: _horizontalPadding, bottom: 10),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: const Text('全部频道'),
+                            selected: _selectedChannelFilterId == null,
+                            onSelected: (_) => setState(() => _selectedChannelFilterId = null),
+                          ),
+                        ),
+                        ...enabledChannels.map(
+                          (ch) => Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(ch.name),
+                              selected: _selectedChannelFilterId == ch.id,
+                              onSelected: (_) => setState(() => _selectedChannelFilterId = ch.id),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (channels.isEmpty || (connectedCount == 0 && filteredPublicDevices.isEmpty))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding, vertical: 8),
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        children: [
+                          Icon(
+                            channels.isEmpty ? Icons.cloud_off_outlined : Icons.sync_outlined,
+                            size: 40,
+                            color: Colors.grey,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            channels.isEmpty ? '尚未配置公网频道' : '当前没有已连接的公网频道',
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            channels.isEmpty ? '添加自己的信令服务器或导入朋友的频道链接后，即可在公网发现并互传文件。' : '请前往「频道」确认频道已开启且网络畅通。',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.grey),
+                          ),
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
+                            icon: const Icon(Icons.cloud_outlined, size: 18),
+                            label: const Text('前往「频道」配置'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else if (filteredPublicDevices.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
+                  child: Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Column(
+                        children: [
+                          Icon(Icons.devices_other, size: 36, color: Colors.grey),
+                          SizedBox(height: 8),
+                          Text('频道已连接，等待其他设备上线'),
+                          SizedBox(height: 4),
+                          Text(
+                            '纯文本消息可随时在「聊天」页发送（支持离线暂存）。',
+                            style: TextStyle(color: Colors.grey, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else
+                ...filteredPublicDevices.map((device) {
+                  final favoriteEntry = vm.favoriteDevices.findDevice(device);
+                  final firstSig = device.channels.whereType<SignalingChannel>().firstOrNull;
+                  final isAlsoOnLan = device.ip != null;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
+                    child: Hero(
+                      tag: 'public-device-${device.signalingId ?? device.fingerprint}',
+                      child: DeviceListTile(
+                        device: device,
+                        isFavorite: favoriteEntry != null,
+                        nameOverride: favoriteEntry?.alias,
+                        routeHint: isAlsoOnLan ? (_forceWan ? '强制公网' : '同局域网直连') : null,
+                        routeHintHighlight: isAlsoOnLan && !_forceWan,
+                        onMessageTap: (firstSig != null && device.signalingId != null)
+                            ? () {
+                                ref
+                                    .notifier(chatSelectionProvider)
+                                    .selectRoom(firstSig.channelConfigId, peerKey: 'peer:${firstSig.channelConfigId}:${device.signalingId}');
+                                ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat));
+                              }
+                            : null,
+                        onDetailsTap: () async => await context.push(() => DeviceDetailsPage(device: device)),
+                        onTap: () async => await vm.onTapDevice(context, device, forceWan: _forceWan),
+                      ),
+                    ),
+                  );
+                }),
+            ],
             const SizedBox(height: 20),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding),
@@ -285,7 +498,9 @@ class SendTab extends StatelessWidget {
 }
 
 class _MessagesButton extends StatelessWidget {
-  const _MessagesButton();
+  final String? initialRoomId;
+
+  const _MessagesButton({this.initialRoomId});
 
   @override
   Widget build(BuildContext context) {
@@ -293,9 +508,14 @@ class _MessagesButton extends StatelessWidget {
       channelMessagesProvider.select((s) => s.unreadCount),
     );
     return Tooltip(
-      message: '消息与剪贴板',
+      message: '聊天与剪贴板',
       child: CustomIconButton(
-        onPressed: () async => await context.push(() => const ChannelMessagesPage()),
+        onPressed: () {
+          if (initialRoomId != null) {
+            context.ref.notifier(chatSelectionProvider).selectRoom(initialRoomId!);
+          }
+          context.ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat));
+        },
         child: Stack(
           clipBehavior: Clip.none,
           children: [

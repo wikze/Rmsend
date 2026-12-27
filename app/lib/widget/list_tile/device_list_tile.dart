@@ -18,6 +18,8 @@ class DeviceListTile extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onDetailsTap;
   final VoidCallback? onMessageTap;
+  final String? routeHint;
+  final bool routeHintHighlight;
 
   const DeviceListTile({
     required this.device,
@@ -28,6 +30,8 @@ class DeviceListTile extends StatelessWidget {
     this.onTap,
     this.onDetailsTap,
     this.onMessageTap,
+    this.routeHint,
+    this.routeHintHighlight = false,
   });
 
   @override
@@ -92,6 +96,12 @@ class DeviceListTile extends StatelessWidget {
                 backgroundColor: badgeColor,
                 foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
                 label: 'WebRTC',
+              ),
+            if (routeHint != null)
+              DeviceBadge(
+                backgroundColor: routeHintHighlight ? Colors.green.withValues(alpha: 0.18) : Colors.orange.withValues(alpha: 0.18),
+                foregroundColor: routeHintHighlight ? Colors.green.shade800 : Colors.orange.shade900,
+                label: routeHint!,
               ),
             if (device.deviceModel != null)
               DeviceBadge(
