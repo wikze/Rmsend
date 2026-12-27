@@ -33,16 +33,28 @@ class AboutPage extends StatelessWidget {
           const SizedBox(height: 20),
           const LocalSendLogo(withText: true),
           Text(
-            '© ${DateTime.now().year} Tien Nam Do',
+            'Rmsend · 基于 LocalSend (© ${DateTime.now().year} Tien Nam Do) 二次开发',
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 10),
           Center(
-            child: TextButton(
-              onPressed: () async {
-                await launchUrl(Uri.parse('https://localsend.org'));
-              },
-              child: const Text('localsend.org'),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                TextButton(
+                  onPressed: () async {
+                    await launchUrl(Uri.parse('https://github.com/wikze/Rmsend'), mode: LaunchMode.externalApplication);
+                  },
+                  child: const Text('Rmsend GitHub'),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    await launchUrl(Uri.parse('https://localsend.org'));
+                  },
+                  child: const Text('localsend.org'),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 10),
@@ -140,6 +152,12 @@ class AboutPage extends StatelessWidget {
                   await launchUrl(Uri.parse('https://localsend.org'));
                 },
                 child: const Text('Homepage'),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await launchUrl(Uri.parse('https://github.com/wikze/Rmsend'), mode: LaunchMode.externalApplication);
+                },
+                child: const Text('Rmsend Source Code (GitHub)'),
               ),
               TextButton(
                 onPressed: () async {

@@ -8,6 +8,7 @@ import 'package:localsend_app/pages/changelog_page.dart';
 import 'package:localsend_app/pages/donation/donation_page.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
+import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
@@ -545,6 +546,13 @@ class SettingsTab extends StatelessWidget {
                     ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels));
                   },
                 ),
+                _ButtonEntry(
+                  label: '自建服务器教程与 AI 提示词',
+                  buttonLabel: '查看',
+                  onTap: () async {
+                    await context.push(() => const ServerSetupGuidePage());
+                  },
+                ),
               ],
             ),
             _SettingsSection(
@@ -616,7 +624,7 @@ class SettingsTab extends StatelessWidget {
                   orElse: () => Container(),
                 ),
             Text(
-              '© ${DateTime.now().year} Tien Nam Do',
+              'Rmsend · 基于 LocalSend (© ${DateTime.now().year} Tien Nam Do)',
               textAlign: TextAlign.center,
             ),
             Center(
@@ -835,7 +843,7 @@ extension on ColorMode {
   String get humanName {
     return switch (this) {
       ColorMode.system => t.settingsTab.general.colorOptions.system,
-      ColorMode.localsend => t.appName,
+      ColorMode.localsend => 'Rmsend',
       ColorMode.oled => t.settingsTab.general.colorOptions.oled,
       ColorMode.yaru => 'Yaru',
       ColorMode.custom => t.settingsTab.general.colorOptions.custom,

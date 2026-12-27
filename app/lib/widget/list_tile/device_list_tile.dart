@@ -98,10 +98,16 @@ class DeviceListTile extends StatelessWidget {
                 label: 'WebRTC',
               ),
             if (routeHint != null)
-              DeviceBadge(
-                backgroundColor: routeHintHighlight ? Colors.green.withValues(alpha: 0.18) : Colors.orange.withValues(alpha: 0.18),
-                foregroundColor: routeHintHighlight ? Colors.green.shade800 : Colors.orange.shade900,
-                label: routeHint!,
+              Builder(
+                builder: (context) {
+                  final isDark = Theme.of(context).brightness == Brightness.dark;
+                  final accent = routeHintHighlight ? Colors.green : Colors.orange;
+                  return DeviceBadge(
+                    backgroundColor: accent.withValues(alpha: isDark ? 0.24 : 0.14),
+                    foregroundColor: isDark ? Color.lerp(accent, Colors.white, 0.35)! : Color.lerp(accent, Colors.black, 0.22)!,
+                    label: routeHint!,
+                  );
+                },
               ),
             if (device.deviceModel != null)
               DeviceBadge(

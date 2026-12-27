@@ -327,6 +327,9 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                       ),
                     ),
                   );
+              if (config.isPersonal) {
+                ref.read(clipboardSyncProvider).onPersonalChannelConnected();
+              }
             case WsServerMessage_Join(peer: final peer):
             case WsServerMessage_Update(peer: final peer):
               if (peer.token == ownFingerprint) {
@@ -349,6 +352,9 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                       ),
                     ),
                   );
+              if (config.isPersonal) {
+                ref.read(clipboardSyncProvider).onPersonalChannelConnected();
+              }
             case WsServerMessage_Left():
               peerIds.remove(message.peerId.uuid);
               ref
@@ -367,6 +373,9 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                       ),
                     ),
                   );
+              if (config.isPersonal) {
+                ref.read(clipboardSyncProvider).onPersonalChannelConnected();
+              }
             case WsServerMessage_Offer():
               final activeConn = connection;
               if (activeConn == null) {

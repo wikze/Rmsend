@@ -7,6 +7,7 @@ import 'package:localsend_app/pages/device_details_page.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/selected_files_page.dart';
+import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/pages/tabs/send_tab_vm.dart';
 import 'package:localsend_app/pages/troubleshoot_page.dart';
 import 'package:localsend_app/provider/animation_provider.dart';
@@ -33,6 +34,7 @@ import 'package:localsend_app/widget/opacity_slideshow.dart';
 import 'package:localsend_app/widget/responsive_builder.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/responsive_wrap_view.dart';
+import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:localsend_app/widget/rotating_widget.dart';
 import 'package:localsend_app/widget/tv_focus_ring.dart';
 import 'package:localsend_isolates/model/device.dart';
@@ -88,22 +90,24 @@ class _SendTabState extends State<SendTab> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding),
               child: Center(
-                child: SegmentedButton<_SendNetworkScope>(
-                  segments: [
-                    ButtonSegment(
+                child: RmsendSegmentedSwitch<_SendNetworkScope>(
+                  items: [
+                    RmsendSegmentItem(
                       value: _SendNetworkScope.lan,
-                      icon: const Icon(Icons.wifi),
-                      label: Text('局域网 (${vm.lanDevices.length})'),
+                      icon: Icons.wifi,
+                      label: '局域网',
+                      count: vm.lanDevices.length,
                     ),
-                    ButtonSegment(
+                    RmsendSegmentItem(
                       value: _SendNetworkScope.public,
-                      icon: const Icon(Icons.public),
-                      label: Text('公网 (${vm.publicDevices.length})'),
+                      icon: Icons.public,
+                      label: '公网',
+                      count: vm.publicDevices.length,
                     ),
                   ],
-                  selected: {_scope},
-                  onSelectionChanged: (selection) {
-                    setState(() => _scope = selection.first);
+                  selected: _scope,
+                  onChanged: (next) {
+                    setState(() => _scope = next);
                   },
                 ),
               ),
@@ -317,119 +321,139 @@ class _SendTabState extends State<SendTab> {
               ),
               Padding(
                 padding: const EdgeInsets.only(left: _horizontalPadding, right: _horizontalPadding, bottom: 10),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      '已连接 $connectedCount / ${channels.length} 个频道',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
-                    ),
-                    Tooltip(
-                      message: '默认情况下，同局域网在线的设备发送文件会优先走局域网直连以节省服务器流量；开启后将强制走公网 WebRTC/TURN。',
-                      child: FilterChip(
-                        visualDensity: VisualDensity.compact,
-                        avatar: Icon(
-                          _forceWan ? Icons.public : Icons.savings_outlined,
-                          size: 16,
-                        ),
-                        label: Text(_forceWan ? '强制走公网' : '优先局域网省流量'),
-                        selected: _forceWan,
-                        onSelected: (selected) {
-                          setState(() => _forceWan = selected);
-                        },
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
-                      child: const Text('管理频道'),
-                    ),
-                  ],
-                ),
-              ),
-              if (enabledChannels.length > 1)
-                Padding(
-                  padding: const EdgeInsets.only(left: _horizontalPadding, right: _horizontalPadding, bottom: 10),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            label: const Text('全部频道'),
-                            selected: _selectedChannelFilterId == null,
-                            onSelected: (_) => setState(() => _selectedChannelFilterId = null),
+                child: RmsendSectionCard(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          RmsendStatusPill(
+                            label: '已连接 $connectedCount / ${channels.length} 个频道',
+                            color: connectedCount > 0 ? Colors.green : Colors.grey,
+                            showDot: true,
                           ),
-                        ),
-                        ...enabledChannels.map(
-                          (ch) => Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text(ch.name),
-                              selected: _selectedChannelFilterId == ch.id,
-                              onSelected: (_) => setState(() => _selectedChannelFilterId = ch.id),
+                          Tooltip(
+                            message: '默认情况下，同局域网在线的设备发送文件会优先走局域网直连以节省服务器流量；开启后将强制走公网 WebRTC/TURN。',
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () => setState(() => _forceWan = !_forceWan),
+                              child: RmsendStatusPill(
+                                label: _forceWan ? '强制走公网' : '省流量 · 局域网优先',
+                                color: _forceWan ? Colors.orange : Colors.teal,
+                                icon: _forceWan ? Icons.public : Icons.savings_outlined,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              if (channels.isEmpty || (connectedCount == 0 && filteredPublicDevices.isEmpty))
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding, vertical: 8),
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        children: [
-                          Icon(
-                            channels.isEmpty ? Icons.cloud_off_outlined : Icons.sync_outlined,
-                            size: 40,
-                            color: Colors.grey,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            channels.isEmpty ? '尚未配置公网频道' : '当前没有已连接的公网频道',
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            channels.isEmpty ? '添加自己的信令服务器或导入朋友的频道链接后，即可在公网发现并互传文件。' : '请前往「频道」确认频道已开启且网络畅通。',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: Colors.grey),
-                          ),
-                          const SizedBox(height: 12),
-                          FilledButton.icon(
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            ),
                             onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
-                            icon: const Icon(Icons.cloud_outlined, size: 18),
-                            label: const Text('前往「频道」配置'),
+                            icon: const Icon(Icons.tune, size: 16),
+                            label: const Text('管理频道'),
                           ),
                         ],
                       ),
+                      if (enabledChannels.length > 1) ...[
+                        const SizedBox(height: 8),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ChoiceChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: const Text('全部频道'),
+                                  selected: _selectedChannelFilterId == null,
+                                  onSelected: (_) => setState(() => _selectedChannelFilterId = null),
+                                ),
+                              ),
+                              ...enabledChannels.map(
+                                (ch) => Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: ChoiceChip(
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(ch.name),
+                                    selected: _selectedChannelFilterId == ch.id,
+                                    onSelected: (_) => setState(() => _selectedChannelFilterId = ch.id),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (channels.isEmpty || (connectedCount == 0 && filteredPublicDevices.isEmpty))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding, vertical: 4),
+                  child: RmsendSectionCard(
+                    padding: const EdgeInsets.all(22),
+                    child: Column(
+                      children: [
+                        Icon(
+                          channels.isEmpty ? Icons.cloud_off_outlined : Icons.sync_outlined,
+                          size: 40,
+                          color: Colors.grey,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          channels.isEmpty ? '尚未配置公网频道' : '当前没有已连接的公网频道',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          channels.isEmpty ? '添加自己的信令服务器或扫码导入朋友的频道，即可在公网发现并互传文件。' : '请前往「频道」确认频道已开启且网络畅通。',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.grey, fontSize: 13),
+                        ),
+                        const SizedBox(height: 14),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
+                              icon: const Icon(Icons.cloud_outlined, size: 18),
+                              label: const Text('前往「频道」配置'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () async => await context.push(() => const ServerSetupGuidePage()),
+                              icon: const Icon(Icons.menu_book_outlined, size: 18),
+                              label: const Text('部署教程'),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 )
               else if (filteredPublicDevices.isEmpty)
                 const Padding(
                   padding: EdgeInsets.only(bottom: 10, left: _horizontalPadding, right: _horizontalPadding),
-                  child: Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(20),
-                      child: Column(
-                        children: [
-                          Icon(Icons.devices_other, size: 36, color: Colors.grey),
-                          SizedBox(height: 8),
-                          Text('频道已连接，等待其他设备上线'),
-                          SizedBox(height: 4),
-                          Text(
-                            '纯文本消息可随时在「聊天」页发送（支持离线暂存）。',
-                            style: TextStyle(color: Colors.grey, fontSize: 12),
-                          ),
-                        ],
-                      ),
+                  child: RmsendSectionCard(
+                    padding: EdgeInsets.all(22),
+                    child: Column(
+                      children: [
+                        Icon(Icons.devices_other, size: 36, color: Colors.grey),
+                        SizedBox(height: 8),
+                        Text('频道已连接，等待其他设备上线', style: TextStyle(fontWeight: FontWeight.w500)),
+                        SizedBox(height: 4),
+                        Text(
+                          '纯文本消息可随时在「聊天」页发送（支持离线暂存）。',
+                          style: TextStyle(color: Colors.grey, fontSize: 12),
+                        ),
+                      ],
                     ),
                   ),
                 )

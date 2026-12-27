@@ -36,6 +36,7 @@ private const val REQUEST_CODE_PICK_DIRECTORY_PATH = 2
 private const val REQUEST_CODE_PICK_FILE = 3
 private const val REQUEST_CODE_LOCAL_NETWORK = 4
 private const val REQUEST_CODE_POST_NOTIFICATIONS = 5
+private const val REQUEST_CODE_SCAN_QR = 6
 private const val MESSAGE_NOTIFICATION_CHANNEL_ID = "rmsend_messages"
 
 // Not available as a constant in compileSdk 36.
@@ -157,6 +158,11 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "showMessageNotification" -> handleShowMessageNotification(call, result)
+
+                "scanQrCode" -> {
+                    pendingResult = result
+                    startActivityForResult(Intent(this, QrScannerActivity::class.java), REQUEST_CODE_SCAN_QR)
+                }
 
                 else -> result.notImplemented()
             }
@@ -457,6 +463,12 @@ class MainActivity : FlutterActivity() {
         }
 
         when (requestCode) {
+            REQUEST_CODE_SCAN_QR -> {
+                val qrText = data.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)
+                pendingResult?.success(qrText)
+                pendingResult = null
+            }
+
             REQUEST_CODE_PICK_DIRECTORY -> {
                 val uri: Uri? = data.data
                 val takeFlags: Int =

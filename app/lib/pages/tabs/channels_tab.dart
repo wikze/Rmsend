@@ -1,27 +1,28 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
+import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/custom_icon_button.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
+import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:nanoid2/nanoid2.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:refena_flutter/refena_flutter.dart';
+import 'package:routerino/routerino.dart';
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
 
 /// Tab body for managing password-protected signaling channels (personal & shared).
-///
-/// When [showHeader] is true, renders a top title bar with message/import/add
-/// actions (used directly inside `HomePage`). When false, the parent
-/// `Scaffold`'s `AppBar` provides those controls.
 class ChannelsTab extends StatefulWidget {
   final bool showHeader;
 
@@ -36,6 +37,8 @@ class ChannelsTab extends StatefulWidget {
 
 class ChannelsTabState extends State<ChannelsTab> with Refena {
   late int _warnMb;
+
+  bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
 
   @override
   void initState() {
@@ -56,38 +59,67 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
     }
   }
 
+  Future<void> openScanQrImport() async {
+    final raw = await scanQrCodeAndroid();
+    if (raw == null || !mounted) return;
+    final parsed = ChannelConfig.tryParseShareUri(raw);
+    if (parsed == null) {
+      context.showSnackBar('二维码不是有效的 Rmsend 频道分享链接');
+      return;
+    }
+    await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(parsed));
+    if (mounted) {
+      context.showSnackBar('已扫码导入频道：${parsed.name}');
+    }
+  }
+
   Future<void> openImportDialog() async {
     final controller = TextEditingController();
     final imported = await showDialog<ChannelConfig>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('导入频道分享链接'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: controller,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'rmsend://channel?d=...',
-                border: OutlineInputBorder(),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: controller,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'rmsend://channel?d=...',
+                  contentPadding: EdgeInsets.all(12),
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () async {
-                  final data = await Clipboard.getData(Clipboard.kTextPlain);
-                  if (data?.text != null) {
-                    controller.text = data!.text!.trim();
-                  }
-                },
-                icon: const Icon(Icons.paste),
-                label: const Text('粘贴剪贴板'),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  TextButton.icon(
+                    onPressed: () async {
+                      final data = await Clipboard.getData(Clipboard.kTextPlain);
+                      if (data?.text != null) {
+                        controller.text = data!.text!.trim();
+                      }
+                    },
+                    icon: const Icon(Icons.paste, size: 18),
+                    label: const Text('粘贴剪贴板'),
+                  ),
+                  if (_isAndroid)
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.of(dialogContext).pop();
+                        await openScanQrImport();
+                      },
+                      icon: const Icon(Icons.qr_code_scanner, size: 18),
+                      label: const Text('直接扫码'),
+                    ),
+                ],
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -129,6 +161,7 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
           decoration: const InputDecoration(
             labelText: '阈值 (MB)',
             helperText: '超过此大小将弹窗提醒中继流量消耗；设为 0 表示不提醒。',
+            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           ),
         ),
         actions: [
@@ -193,9 +226,10 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
     final statuses = ref.watch(signalingProvider.select((s) => s.statuses));
     final unreadCount = ref.watch(channelMessagesProvider.select((s) => s.unreadCount));
     final connectedCount = statuses.values.where((st) => st.phase == ChannelConnectionPhase.connected).length;
+    final theme = Theme.of(context);
 
     return ResponsiveListView(
-      padding: EdgeInsets.symmetric(horizontal: 15, vertical: widget.showHeader ? 24 : 16),
+      padding: EdgeInsets.symmetric(horizontal: 15, vertical: widget.showHeader ? 20 : 16),
       children: [
         if (widget.showHeader) ...[
           Row(
@@ -204,39 +238,40 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
               Expanded(
                 child: Text(
                   '频道',
-                  style: Theme.of(context).textTheme.titleLarge,
+                  style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              Tooltip(
+                message: '部署教程与 AI 提示词',
+                child: CustomIconButton(
+                  onPressed: () async => await context.push(() => const ServerSetupGuidePage()),
+                  child: const Icon(Icons.menu_book_outlined),
                 ),
               ),
               Tooltip(
                 message: '聊天与剪贴板',
                 child: CustomIconButton(
                   onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat)),
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      const Icon(Icons.chat_bubble_outline),
-                      if (unreadCount > 0)
-                        Positioned(
-                          right: -2,
-                          top: -2,
-                          child: Container(
-                            width: 9,
-                            height: 9,
-                            decoration: const BoxDecoration(
-                              color: Colors.redAccent,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                    ],
+                  child: Badge.count(
+                    count: unreadCount,
+                    isLabelVisible: unreadCount > 0,
+                    child: const Icon(Icons.chat_bubble_outline),
                   ),
                 ),
               ),
+              if (_isAndroid)
+                Tooltip(
+                  message: '扫码添加频道',
+                  child: CustomIconButton(
+                    onPressed: openScanQrImport,
+                    child: const Icon(Icons.qr_code_scanner),
+                  ),
+                ),
               Tooltip(
                 message: '导入分享链接',
                 child: CustomIconButton(
                   onPressed: openImportDialog,
-                  child: const Icon(Icons.qr_code_scanner),
+                  child: const Icon(Icons.link),
                 ),
               ),
               Tooltip(
@@ -248,54 +283,85 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
         ],
-        Card(
-          child: ListTile(
-            leading: Icon(
-              connectedCount > 0 ? Icons.cloud_done : Icons.cloud_outlined,
-              color: connectedCount > 0 ? Colors.green : null,
-            ),
-            title: Text('已连接 $connectedCount / ${channels.length} 个频道'),
-            subtitle: Text(_warnMb > 0 ? '外网大文件提醒阈值：${_warnMb}MB' : '外网大文件提醒：已关闭'),
-            trailing: TextButton(
-              onPressed: _editWarnThreshold,
-              child: const Text('设置阈值'),
-            ),
+        RmsendSectionCard(
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: (connectedCount > 0 ? Colors.green : theme.colorScheme.primary).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  connectedCount > 0 ? Icons.cloud_done_outlined : Icons.cloud_outlined,
+                  color: connectedCount > 0 ? Colors.green : theme.colorScheme.primary,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '已连接 $connectedCount / ${channels.length} 个频道',
+                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _warnMb > 0 ? '外网大文件提醒阈值：${_warnMb}MB' : '外网大文件提醒：已关闭',
+                      style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: _editWarnThreshold,
+                child: const Text('设置阈值'),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
         if (channels.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 16),
+          RmsendSectionCard(
+            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
             child: Column(
               children: [
-                const Icon(Icons.hub_outlined, size: 56, color: Colors.grey),
-                const SizedBox(height: 16),
+                Icon(Icons.hub_outlined, size: 52, color: theme.colorScheme.primary.withValues(alpha: 0.7)),
+                const SizedBox(height: 14),
                 const Text(
                   '尚未配置公网频道',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  '添加自己的阿里云信令服务器或导入朋友分享的频道链接，即可实现跨网络传输。\n同局域网设备仍会自动优先走本地直连，且可与原版 LocalSend 局域网互通。',
+                  '添加自建信令服务器或扫码导入朋友分享的频道，即可跨网络传文件与消息。\n同局域网设备会自动优先直连，且 100% 兼容原版 LocalSend。',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey),
+                  style: TextStyle(color: Colors.grey, fontSize: 13, height: 1.45),
                 ),
                 const SizedBox(height: 20),
                 Wrap(
-                  spacing: 12,
+                  spacing: 10,
                   runSpacing: 8,
                   alignment: WrapAlignment.center,
                   children: [
-                    FilledButton.icon(
+                    if (_isAndroid)
+                      FilledButton.icon(
+                        onPressed: openScanQrImport,
+                        icon: const Icon(Icons.qr_code_scanner, size: 18),
+                        label: const Text('扫码添加'),
+                      ),
+                    FilledButton.tonalIcon(
                       onPressed: () => openAddOrEditDialog(),
-                      icon: const Icon(Icons.add),
-                      label: const Text('添加频道'),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('手动添加'),
                     ),
                     OutlinedButton.icon(
                       onPressed: openImportDialog,
-                      icon: const Icon(Icons.link),
+                      icon: const Icon(Icons.link, size: 18),
                       label: const Text('导入链接'),
                     ),
                   ],
@@ -306,135 +372,155 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
         else
           ...channels.map((channel) {
             final status = statuses[channel.id] ?? const ChannelConnectionStatus(phase: ChannelConnectionPhase.disconnected);
-            return Card(
+            final (statusColor, statusText) = switch (status.phase) {
+              ChannelConnectionPhase.connected => (Colors.green, '已连接 · ${status.peerCount} 台在线'),
+              ChannelConnectionPhase.connecting => (Colors.orange, '连接中...'),
+              ChannelConnectionPhase.authFailed => (Colors.red, '鉴权失败'),
+              ChannelConnectionPhase.error => (Colors.redAccent, '连接异常'),
+              ChannelConnectionPhase.disconnected => (Colors.grey, '已停用'),
+            };
+            return RmsendSectionCard(
               margin: const EdgeInsets.only(bottom: 10),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: (channel.isPersonal ? Colors.teal : theme.colorScheme.primary).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
                           channel.isPersonal ? Icons.shield_outlined : Icons.group_outlined,
-                          color: channel.isPersonal ? Colors.teal : Theme.of(context).colorScheme.primary,
+                          size: 20,
+                          color: channel.isPersonal ? Colors.teal : theme.colorScheme.primary,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            channel.name,
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              channel.name,
+                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${channel.serverUrl}  ·  ID: ${channel.channelId}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5, color: Colors.grey, fontFamily: 'monospace'),
+                            ),
+                          ],
                         ),
-                        Switch(
-                          value: channel.enabled,
-                          onChanged: (enabled) async {
-                            await ref
-                                .redux(channelsProvider)
-                                .dispatchAsync(
-                                  ToggleChannelAction(channelConfigId: channel.id, enabled: enabled),
-                                );
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${channel.serverUrl}  ·  频道 ID: ${channel.channelId}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        _StatusBadge(status: status),
-                        Chip(
-                          visualDensity: VisualDensity.compact,
-                          label: Text(channel.isPersonal ? '私人频道' : '共享频道'),
-                        ),
-                        if (channel.turnUrl.trim().isNotEmpty)
-                          const Chip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text('TURN'),
-                          ),
-                      ],
-                    ),
-                    if (status.errorMessage != null && status.phase != ChannelConnectionPhase.connected) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        status.errorMessage!,
-                        style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error),
+                      ),
+                      Switch(
+                        value: channel.enabled,
+                        onChanged: (enabled) async {
+                          await ref
+                              .redux(channelsProvider)
+                              .dispatchAsync(
+                                ToggleChannelAction(channelConfigId: channel.id, enabled: enabled),
+                              );
+                        },
                       ),
                     ],
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton.icon(
-                          onPressed: () {
-                            ref.notifier(chatSelectionProvider).selectRoom(channel.id);
-                            ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat));
-                          },
-                          icon: const Icon(Icons.chat_bubble_outline, size: 18),
-                          label: const Text('聊天'),
-                        ),
-                        TextButton.icon(
-                          onPressed: () => _openShareDialog(channel),
-                          icon: const Icon(Icons.qr_code_2, size: 18),
-                          label: const Text('分享'),
-                        ),
-                        TextButton.icon(
-                          onPressed: () => openAddOrEditDialog(channel),
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          label: const Text('编辑'),
-                        ),
-                        IconButton(
-                          tooltip: '删除',
-                          onPressed: () => _confirmDelete(channel),
-                          icon: const Icon(Icons.delete_outline),
-                        ),
-                      ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      RmsendStatusPill(label: statusText, color: statusColor, showDot: true),
+                      RmsendStatusPill(
+                        label: channel.isPersonal ? '私人频道' : '共享频道',
+                        color: channel.isPersonal ? Colors.teal : Colors.orange,
+                        icon: channel.isPersonal ? Icons.lock_outline : Icons.group_outlined,
+                      ),
+                      if (channel.turnUrl.trim().isNotEmpty) const RmsendStatusPill(label: 'TURN 中继', color: Colors.blueGrey),
+                    ],
+                  ),
+                  if (status.errorMessage != null && status.phase != ChannelConnectionPhase.connected) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      status.errorMessage!,
+                      style: TextStyle(fontSize: 12, color: theme.colorScheme.error),
                     ),
                   ],
-                ),
+                  const SizedBox(height: 8),
+                  Divider(height: 1, color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton.icon(
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () {
+                          ref.notifier(chatSelectionProvider).selectRoom(channel.id);
+                          ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.chat));
+                        },
+                        icon: const Icon(Icons.chat_bubble_outline, size: 17),
+                        label: const Text('聊天'),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => _openShareDialog(channel),
+                        icon: const Icon(Icons.qr_code_2, size: 17),
+                        label: const Text('分享'),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => openAddOrEditDialog(channel),
+                        icon: const Icon(Icons.edit_outlined, size: 17),
+                        label: const Text('编辑'),
+                      ),
+                      IconButton(
+                        tooltip: '删除',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _confirmDelete(channel),
+                        icon: const Icon(Icons.delete_outline, size: 19),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             );
           }),
-      ],
-    );
-  }
-}
-
-class _StatusBadge extends StatelessWidget {
-  final ChannelConnectionStatus status;
-
-  const _StatusBadge({required this.status});
-
-  @override
-  Widget build(BuildContext context) {
-    final (color, text) = switch (status.phase) {
-      ChannelConnectionPhase.connected => (Colors.green, '已连接 (${status.peerCount}台设备)'),
-      ChannelConnectionPhase.connecting => (Colors.orange, '连接中...'),
-      ChannelConnectionPhase.authFailed => (Colors.red, '鉴权失败'),
-      ChannelConnectionPhase.error => (Colors.redAccent, '连接异常'),
-      ChannelConnectionPhase.disconnected => (Colors.grey, '已停用'),
-    };
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        const SizedBox(height: 12),
+        RmsendSectionCard(
+          onTap: () async => await context.push(() => const ServerSetupGuidePage()),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary, size: 20),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('自建服务器教程与 AI 自动化提示词', style: TextStyle(fontWeight: FontWeight.w600)),
+                    SizedBox(height: 2),
+                    Text('包含手动部署步骤及一键复制给 AI 自动配置的完整提示词', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: Colors.grey),
+            ],
+          ),
         ),
-        const SizedBox(width: 6),
-        Text(
-          text,
-          style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w500),
-        ),
+        const SizedBox(height: 36),
       ],
     );
   }
@@ -526,6 +612,16 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
     );
   }
 
+  InputDecoration _fieldDecoration(String label, {String? hintText, String? helperText, Widget? suffixIcon}) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hintText,
+      helperText: helperText,
+      suffixIcon: suffixIcon,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
@@ -538,51 +634,49 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
             children: [
               TextField(
                 controller: _nameController,
-                decoration: const InputDecoration(labelText: '频道名称（如：我的私人频道）'),
+                decoration: _fieldDecoration('频道名称（如：我的私人频道）'),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               TextField(
                 controller: _serverController,
-                decoration: const InputDecoration(
-                  labelText: '信令服务器 URL',
-                  hintText: 'wss://rmsend.example.com/v1/ws',
-                ),
+                decoration: _fieldDecoration('信令服务器 URL', hintText: 'wss://rmsend.example.com/v1/ws'),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _channelIdController,
-                      decoration: const InputDecoration(labelText: '频道 ID'),
+                      decoration: _fieldDecoration('频道 ID'),
                     ),
                   ),
-                  IconButton(
+                  const SizedBox(width: 6),
+                  IconButton.filledTonal(
                     tooltip: '随机生成',
                     onPressed: () {
                       _channelIdController.text = nanoid(length: 10);
                     },
-                    icon: const Icon(Icons.casino_outlined),
+                    icon: const Icon(Icons.casino_outlined, size: 20),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               TextField(
                 controller: _passwordController,
                 obscureText: _obscurePassword,
-                decoration: InputDecoration(
-                  labelText: '频道密码（用于端到端加密与鉴权）',
+                decoration: _fieldDecoration(
+                  '频道密码（用于端到端加密与鉴权）',
                   suffixIcon: IconButton(
                     onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
                     icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               TextField(
                 controller: _serverTokenController,
-                decoration: const InputDecoration(
-                  labelText: '服务器访问令牌（可选）',
+                decoration: _fieldDecoration(
+                  '服务器访问令牌（可选）',
                   helperText: '仅当服务端设置了 SERVER_ACCESS_TOKEN 时填写',
                 ),
               ),
@@ -590,7 +684,7 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('私人频道（个人设备专用）'),
-                subtitle: const Text('仅私人频道允许自动剪贴板同步，共享频道绝不同步剪贴板'),
+                subtitle: const Text('仅私人频道允许剪贴板同步，共享频道绝不同步'),
                 value: _isPersonal,
                 onChanged: (v) => setState(() => _isPersonal = v),
               ),
@@ -598,30 +692,25 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
                 tilePadding: EdgeInsets.zero,
                 title: const Text('STUN / TURN 高级设置'),
                 children: [
+                  const SizedBox(height: 4),
                   TextField(
                     controller: _stunController,
-                    decoration: const InputDecoration(
-                      labelText: 'STUN 服务器（逗号分隔）',
-                      hintText: 'stun:host:3478, stun:stun.miwifi.com:3478',
-                    ),
+                    decoration: _fieldDecoration('STUN 服务器（逗号分隔）', hintText: 'stun:host:3478, stun:stun.miwifi.com:3478'),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: _turnUrlController,
-                    decoration: const InputDecoration(
-                      labelText: 'TURN 地址（可选，用于中继兜底）',
-                      hintText: 'turn:host:3478',
-                    ),
+                    decoration: _fieldDecoration('TURN 地址（可选，用于中继兜底）', hintText: 'turn:host:3478'),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: _turnUserController,
-                    decoration: const InputDecoration(labelText: 'TURN 用户名（可选）'),
+                    decoration: _fieldDecoration('TURN 用户名（可选）'),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: _turnCredController,
-                    decoration: const InputDecoration(labelText: 'TURN 密码（可选）'),
+                    decoration: _fieldDecoration('TURN 密码（可选）'),
                   ),
                   const SizedBox(height: 8),
                 ],
@@ -677,7 +766,7 @@ class _ChannelShareDialogState extends State<_ChannelShareDialog> {
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
               ),
               child: SizedBox(
                 width: 200,

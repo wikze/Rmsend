@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
@@ -24,6 +25,7 @@ import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/system_date_time_formatter.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
+import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:refena_flutter/refena_flutter.dart';
@@ -414,6 +416,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
         return Consumer(
           builder: (context, ref) {
             final msgState = ref.watch(channelMessagesProvider);
+            final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
             return SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
@@ -421,12 +424,27 @@ class _ChatTabState extends State<ChatTab> with Refena {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('剪贴板同步设置', style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 8),
+                    Text('剪贴板同步设置', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    const RmsendStatusPill(
+                      label: '仅私人频道生效 · 共享频道与局域网绝不同步',
+                      color: Colors.teal,
+                      icon: Icons.shield_outlined,
+                    ),
+                    const SizedBox(height: 10),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('私人频道自动同步剪贴板'),
-                      subtitle: const Text('仅在「私人频道」生效，共享频道与局域网绝不同步'),
+                      title: const Text('打开 / 切回应用时自动同步'),
+                      subtitle: const Text('推荐小米/安卓：零后台耗电，切回前台自动检查一次并推送'),
+                      value: syncOnResume,
+                      onChanged: (v) async {
+                        await ref.notifier(syncClipboardOnResumeProvider).setEnabled(v);
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('持续定时监听剪贴板（每 1.2 秒）'),
+                      subtitle: const Text('默认关闭（关闭时不运行任何定时器）；仅在电脑需要实时推送时开启'),
                       value: msgState.autoClipboardSyncEnabled,
                       onChanged: (v) async {
                         await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoClipboardSyncAction(v));
@@ -435,13 +453,13 @@ class _ChatTabState extends State<ChatTab> with Refena {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('自动写入收到的私人剪贴板'),
-                      subtitle: const Text('实时收到私人频道剪贴板更新时自动写入本机'),
+                      subtitle: const Text('实时收到私人频道剪贴板更新时自动写入系统剪贴板 / 输入法'),
                       value: msgState.autoCopyIncomingClipboard,
                       onChanged: (v) async {
                         await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoCopyIncomingClipboardAction(v));
                       },
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     Wrap(
                       spacing: 10,
                       runSpacing: 8,
@@ -590,94 +608,98 @@ class _ChatTabState extends State<ChatTab> with Refena {
   }
 
   Widget _buildRoomListPane(BuildContext context, List<_ChatRoom> rooms, String activeRoomId) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 18, 8, 12),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text('聊天频道', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-              ),
-              IconButton(
-                tooltip: '剪贴板同步设置',
-                icon: const Icon(Icons.content_paste_go_outlined, size: 20),
-                onPressed: _openClipboardSettings,
-              ),
-              IconButton(
-                tooltip: '管理频道',
-                icon: const Icon(Icons.settings_outlined, size: 20),
-                onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
-              ),
-            ],
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return ColoredBox(
+      color: theme.cardColorWithElevation.withValues(alpha: 0.45),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 18, 8, 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('聊天频道', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                ),
+                IconButton(
+                  tooltip: '剪贴板同步设置',
+                  icon: const Icon(Icons.content_paste_go_outlined, size: 20),
+                  onPressed: _openClipboardSettings,
+                ),
+                IconButton(
+                  tooltip: '管理频道',
+                  icon: const Icon(Icons.settings_outlined, size: 20),
+                  onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
+                ),
+              ],
+            ),
           ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-            itemCount: rooms.length,
-            itemBuilder: (context, index) {
-              final room = rooms[index];
-              final selected = room.id == activeRoomId;
-              final (icon, dotColor) = _roomVisuals(room, colorScheme);
-              final preview = room.latestMessage?.text.replaceAll('\n', ' ') ?? (room.isLan ? '兼容原版 LocalSend 文本传输' : '暂无消息');
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: ListTile(
-                  selected: selected,
-                  selectedTileColor: colorScheme.primaryContainer.withValues(alpha: 0.45),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  leading: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: selected ? colorScheme.primary.withValues(alpha: 0.16) : colorScheme.surfaceContainerHighest,
-                        child: Icon(icon, size: 18, color: dotColor),
-                      ),
-                      Positioned(
-                        right: -1,
-                        bottom: -1,
-                        child: Container(
-                          width: 9,
-                          height: 9,
-                          decoration: BoxDecoration(
-                            color: dotColor,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Theme.of(context).scaffoldBackgroundColor, width: 1.5),
+          Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+              itemCount: rooms.length,
+              itemBuilder: (context, index) {
+                final room = rooms[index];
+                final selected = room.id == activeRoomId;
+                final (icon, dotColor) = _roomVisuals(room, colorScheme);
+                final preview = room.latestMessage?.text.replaceAll('\n', ' ') ?? (room.isLan ? '兼容原版 LocalSend 文本传输' : '暂无消息');
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: ListTile(
+                    selected: selected,
+                    selectedTileColor: colorScheme.primaryContainer.withValues(alpha: 0.5),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    leading: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        CircleAvatar(
+                          radius: 18,
+                          backgroundColor: selected ? colorScheme.primary.withValues(alpha: 0.16) : colorScheme.surfaceContainerHighest,
+                          child: Icon(icon, size: 18, color: dotColor),
+                        ),
+                        Positioned(
+                          right: -1,
+                          bottom: -1,
+                          child: Container(
+                            width: 9,
+                            height: 9,
+                            decoration: BoxDecoration(
+                              color: dotColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: theme.scaffoldBackgroundColor, width: 1.5),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  title: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          room.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontWeight: selected ? FontWeight.w600 : FontWeight.w500),
+                      ],
+                    ),
+                    title: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            room.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontWeight: selected ? FontWeight.w600 : FontWeight.w500),
+                          ),
                         ),
-                      ),
-                      if (room.unreadCount > 0) Badge.count(count: room.unreadCount),
-                    ],
+                        if (room.unreadCount > 0) Badge.count(count: room.unreadCount),
+                      ],
+                    ),
+                    subtitle: Text(
+                      preview,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    onTap: () => ref.notifier(chatSelectionProvider).selectRoom(room.id),
                   ),
-                  subtitle: Text(
-                    preview,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  onTap: () => ref.notifier(chatSelectionProvider).selectRoom(room.id),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -757,23 +779,10 @@ class _ChatTabState extends State<ChatTab> with Refena {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: bannerColor.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(bannerIcon, size: 13, color: bannerColor),
-                              const SizedBox(width: 4),
-                              Text(
-                                bannerLabel,
-                                style: TextStyle(fontSize: 11, color: bannerColor, fontWeight: FontWeight.w500),
-                              ),
-                            ],
-                          ),
+                        RmsendStatusPill(
+                          label: bannerLabel,
+                          color: bannerColor,
+                          icon: bannerIcon,
                         ),
                       ],
                     ),
@@ -925,9 +934,22 @@ class _ChatTabState extends State<ChatTab> with Refena {
                       hintText: room.isLan
                           ? (activeTarget != null ? '发送给 ${activeTarget.label}...' : '等待发现局域网设备...')
                           : '发消息到「${room.name}」${checkPlatform([TargetPlatform.android, TargetPlatform.iOS]) ? '' : '（Enter 发送，Shift+Enter 换行）'}',
+                      filled: true,
+                      fillColor: Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.7),
                       isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(20)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(20),
+                        borderSide: BorderSide.none,
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(20),
+                        borderSide: BorderSide.none,
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(20),
+                        borderSide: BorderSide(color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.6)),
+                      ),
                     ),
                   ),
                 ),
@@ -966,7 +988,9 @@ class _MessageBubble extends StatelessWidget {
     final theme = Theme.of(context);
     final isOutgoing = message.outgoing;
     final timeText = SystemDateTimeFormatter.dateTime(context, message.createdAt.toLocal());
-    final bubbleColor = isOutgoing ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest;
+    final bubbleColor = isOutgoing
+        ? theme.colorScheme.primaryContainer
+        : (theme.colorScheme.secondaryContainerIfDark ?? theme.colorScheme.surfaceContainerLow);
 
     return Align(
       alignment: isOutgoing ? Alignment.centerRight : Alignment.centerLeft,
@@ -977,6 +1001,7 @@ class _MessageBubble extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           decoration: BoxDecoration(
             color: bubbleColor,
+            border: isOutgoing ? null : Border.all(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45)),
             borderRadius: BorderRadius.only(
               topLeft: const Radius.circular(14),
               topRight: const Radius.circular(14),

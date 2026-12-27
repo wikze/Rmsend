@@ -8,6 +8,7 @@ import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
@@ -73,14 +74,33 @@ class ChannelMessagesState with ChannelMessagesStateMappable {
   ChannelTextMessage? latestMessageForRoom(String roomId) => messages.firstWhereOrNull((m) => m.channelConfigId == roomId);
 }
 
+final syncClipboardOnResumeProvider = NotifierProvider<SyncClipboardOnResumeNotifier, bool>((ref) {
+  return SyncClipboardOnResumeNotifier(ref.read(persistenceProvider));
+});
+
+class SyncClipboardOnResumeNotifier extends Notifier<bool> {
+  final PersistenceService _persistence;
+
+  SyncClipboardOnResumeNotifier(this._persistence);
+
+  @override
+  bool init() => _persistence.isSyncClipboardOnResume();
+
+  Future<void> setEnabled(bool value) async {
+    await _persistence.setSyncClipboardOnResume(value);
+    state = value;
+  }
+}
+
 final channelMessagesProvider = ReduxProvider<ChannelMessagesService, ChannelMessagesState>((ref) {
-  return ChannelMessagesService(ref.read(persistenceProvider));
+  return ChannelMessagesService(ref.read(persistenceProvider), ref);
 });
 
 class ChannelMessagesService extends ReduxNotifier<ChannelMessagesState> {
   final PersistenceService _persistence;
+  final Ref? _ref;
 
-  ChannelMessagesService(this._persistence);
+  ChannelMessagesService(this._persistence, [this._ref]);
 
   @override
   ChannelMessagesState init() => ChannelMessagesState(
@@ -167,7 +187,13 @@ class SetAutoClipboardSyncAction extends AsyncReduxAction<ChannelMessagesService
   @override
   Future<ChannelMessagesState> reduce() async {
     await notifier._persistence.setAutoClipboardSyncEnabled(enabled);
-    return state.copyWith(autoClipboardSyncEnabled: enabled);
+    final next = state.copyWith(autoClipboardSyncEnabled: enabled);
+    return next;
+  }
+
+  @override
+  void after() {
+    notifier._ref?.read(clipboardSyncProvider).syncPollingTimer();
   }
 }
 

@@ -51,6 +51,7 @@ const _channels = 'ls_channels';
 const _webrtcPrivateKey = 'ls_webrtc_private_key';
 const _wanRelayWarnMb = 'ls_wan_relay_warn_mb';
 const _autoClipboardSync = 'ls_auto_clipboard_sync';
+const _syncClipboardOnResume = 'ls_sync_clipboard_on_resume';
 const _autoCopyIncomingClipboard = 'ls_auto_copy_incoming_clipboard';
 
 // Received file history
@@ -288,11 +289,19 @@ class PersistenceService {
   }
 
   bool isAutoClipboardSyncEnabled() {
-    return _prefs.getBool(_autoClipboardSync) ?? true;
+    return _prefs.getBool(_autoClipboardSync) ?? false;
   }
 
   Future<void> setAutoClipboardSyncEnabled(bool value) async {
     await _prefs.setBool(_autoClipboardSync, value);
+  }
+
+  bool isSyncClipboardOnResume() {
+    return _prefs.getBool(_syncClipboardOnResume) ?? true;
+  }
+
+  Future<void> setSyncClipboardOnResume(bool value) async {
+    await _prefs.setBool(_syncClipboardOnResume, value);
   }
 
   bool isAutoCopyIncomingClipboard() {

@@ -1,6 +1,7 @@
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/model/state/nearby_devices_state.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:mockito/mockito.dart';
@@ -8,11 +9,33 @@ import 'package:refena_flutter/refena_flutter.dart';
 import 'package:test/test.dart';
 
 class _FakePersistenceService extends Fake implements PersistenceService {
-  @override
-  bool isAutoClipboardSyncEnabled() => true;
+  bool autoSync = false;
+  bool syncOnResume = true;
+  bool autoCopyIncoming = true;
 
   @override
-  bool isAutoCopyIncomingClipboard() => true;
+  bool isAutoClipboardSyncEnabled() => autoSync;
+
+  @override
+  Future<void> setAutoClipboardSyncEnabled(bool value) async {
+    autoSync = value;
+  }
+
+  @override
+  bool isSyncClipboardOnResume() => syncOnResume;
+
+  @override
+  Future<void> setSyncClipboardOnResume(bool value) async {
+    syncOnResume = value;
+  }
+
+  @override
+  bool isAutoCopyIncomingClipboard() => autoCopyIncoming;
+
+  @override
+  Future<void> setAutoCopyIncomingClipboard(bool value) async {
+    autoCopyIncoming = value;
+  }
 }
 
 ChannelTextMessage _msg({
@@ -217,5 +240,17 @@ void main() {
     final pubOnlyResult = state.publicDevices.firstWhere((d) => d.fingerprint == 'FP-PUB');
     expect(pubOnlyResult.ip, isNull);
     expect(pubOnlyResult.signalingId, 'sig-pub');
+  });
+
+  test('continuous clipboard polling defaults off and resume sync defaults on', () async {
+    final container = createContainer();
+    expect(container.read(channelMessagesProvider).autoClipboardSyncEnabled, isFalse);
+    expect(container.read(syncClipboardOnResumeProvider), isTrue);
+
+    await container.notifier(syncClipboardOnResumeProvider).setEnabled(false);
+    expect(container.read(syncClipboardOnResumeProvider), isFalse);
+
+    final watcher = container.read(clipboardSyncProvider);
+    expect(watcher.isPollingActive, isFalse);
   });
 }

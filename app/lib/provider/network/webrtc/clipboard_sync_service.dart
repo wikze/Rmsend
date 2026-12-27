@@ -13,8 +13,12 @@ final clipboardSyncProvider = Provider<ClipboardSyncService>((ref) {
   return ClipboardSyncService(ref);
 });
 
-/// Watches the local clipboard for changes and pushes updates ONLY to connected
-/// personal channels (`ChannelConfig.isPersonal == true`).
+/// Syncs local clipboard updates ONLY to connected personal channels
+/// (`ChannelConfig.isPersonal == true`).
+///
+/// By design, continuous 1.2s polling is OFF by default so no idle timer runs.
+/// When [syncClipboardOnResumeProvider] is enabled on mobile (e.g. Xiaomi/HyperOS),
+/// bringing Rmsend to the foreground triggers a single one-shot clipboard check.
 ///
 /// Anti-loop protection: callers MUST invoke [markLocalClipboardKnown] before
 /// writing any received text into the local clipboard so it is never echoed back.
@@ -22,11 +26,18 @@ class ClipboardSyncService with WidgetsBindingObserver {
   final Ref _ref;
   String? _lastSeenClipboard;
   Timer? _timer;
+  Timer? _resumeTimer;
   bool _started = false;
   bool _inForeground = true;
   bool _polling = false;
+  bool _pendingColdStartSync = true;
 
   ClipboardSyncService(this._ref);
+
+  /// Whether the optional continuous polling timer is currently running.
+  bool get isPollingActive => _timer != null;
+
+  bool get _isMobile => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
 
   void start() {
     if (_started) {
@@ -34,9 +45,11 @@ class ClipboardSyncService with WidgetsBindingObserver {
     }
     _started = true;
     WidgetsBinding.instance.addObserver(this);
-    _timer = Timer.periodic(const Duration(milliseconds: 1200), (_) {
-      unawaited(_pollOnce());
-    });
+    syncPollingTimer();
+    if (_isMobile && _ref.read(syncClipboardOnResumeProvider) && _hasConnectedPersonalChannel()) {
+      _pendingColdStartSync = false;
+      _scheduleResumeSync();
+    }
   }
 
   void dispose() {
@@ -46,7 +59,39 @@ class ClipboardSyncService with WidgetsBindingObserver {
     _started = false;
     _timer?.cancel();
     _timer = null;
+    _resumeTimer?.cancel();
+    _resumeTimer = null;
     WidgetsBinding.instance.removeObserver(this);
+  }
+
+  /// Starts or stops the continuous 1.2s polling timer based on the current setting.
+  /// When disabled, no periodic timer exists at all.
+  void syncPollingTimer() {
+    if (!_started) {
+      return;
+    }
+    final enabled = _ref.read(channelMessagesProvider).autoClipboardSyncEnabled;
+    if (enabled && _timer == null) {
+      _timer = Timer.periodic(const Duration(milliseconds: 1200), (_) {
+        unawaited(_pollOnce(seedOnlyOnFirst: true));
+      });
+    } else if (!enabled && _timer != null) {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  /// Called when a personal signaling channel finishes its initial handshake.
+  /// On mobile, runs the one-shot foreground clipboard sync if the app was just opened.
+  void onPersonalChannelConnected() {
+    if (!_started || !_isMobile || !_inForeground || !_pendingColdStartSync) {
+      return;
+    }
+    if (!_ref.read(syncClipboardOnResumeProvider)) {
+      return;
+    }
+    _pendingColdStartSync = false;
+    _scheduleResumeSync();
   }
 
   /// Records [text] as already known locally so the watcher will not re-broadcast it.
@@ -57,31 +102,50 @@ class ClipboardSyncService with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _inForeground = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.resumed && _ref.read(syncClipboardOnResumeProvider)) {
+      if (_hasConnectedPersonalChannel()) {
+        _pendingColdStartSync = false;
+        _scheduleResumeSync();
+      } else {
+        // Channel may still be reconnecting; wait for onPersonalChannelConnected().
+        _pendingColdStartSync = true;
+      }
+    }
   }
 
-  Future<void> _pollOnce() async {
+  bool _hasConnectedPersonalChannel() {
+    final connections = _ref.read(signalingProvider).connections;
+    if (connections.isEmpty) {
+      return false;
+    }
+    return _ref.read(channelsProvider).any((c) => c.enabled && c.isPersonal && connections.containsKey(c.id));
+  }
+
+  void _scheduleResumeSync() {
+    _resumeTimer?.cancel();
+    // Wait briefly so Android 10+ / Xiaomi HyperOS grants window focus before reading clipboard.
+    _resumeTimer = Timer(const Duration(milliseconds: 350), () {
+      _resumeTimer = null;
+      if (!_started || !_inForeground) {
+        return;
+      }
+      if (!_ref.read(syncClipboardOnResumeProvider)) {
+        return;
+      }
+      unawaited(_pollOnce(seedOnlyOnFirst: false));
+    });
+  }
+
+  Future<void> _pollOnce({required bool seedOnlyOnFirst}) async {
     if (_polling) {
       return;
     }
     _polling = true;
     try {
-      final msgState = _ref.read(channelMessagesProvider);
-      if (!msgState.autoClipboardSyncEnabled) {
+      if (_isMobile && !_inForeground) {
         return;
       }
-
-      // Android 10+ and iOS restrict background clipboard reads.
-      final isMobile = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
-      if (isMobile && !_inForeground) {
-        return;
-      }
-
-      final connections = _ref.read(signalingProvider).connections;
-      if (connections.isEmpty) {
-        return;
-      }
-      final hasConnectedPersonal = _ref.read(channelsProvider).any((c) => c.enabled && c.isPersonal && connections.containsKey(c.id));
-      if (!hasConnectedPersonal) {
+      if (!_hasConnectedPersonalChannel()) {
         return;
       }
 
@@ -94,8 +158,9 @@ class ClipboardSyncService with WidgetsBindingObserver {
         return;
       }
 
-      // Seed the initial snapshot on first read so launching the app doesn't surprise-broadcast old clipboard data.
-      if (_lastSeenClipboard == null) {
+      // Continuous polling seeds the initial snapshot so enabling it doesn't surprise-broadcast old clipboard data.
+      // Explicit open/resume sync on mobile pushes immediately when the user opens the app after copying text.
+      if (seedOnlyOnFirst && _lastSeenClipboard == null) {
         _lastSeenClipboard = text;
         return;
       }

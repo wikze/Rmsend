@@ -102,6 +102,26 @@ Future<bool> requestNotificationPermissionAndroid() async {
   }
 }
 
+/// Opens the native offline CameraX + ZXing QR code scanner on Android.
+/// Returns the decoded text, or `null` if canceled or unavailable.
+Future<String?> scanQrCodeAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return null;
+  }
+  try {
+    return await _methodChannel.invokeMethod<String>('scanQrCode');
+  } on PlatformException catch (e) {
+    if (e.code == 'CANCELED') {
+      return null;
+    }
+    _logger.warning('Could not scan QR code', e);
+    return null;
+  } catch (e) {
+    _logger.warning('Could not scan QR code', e);
+    return null;
+  }
+}
+
 /// Shows an Android notification with a one-tap "复制" broadcast action.
 Future<bool> showMessageNotificationAndroid({
   required String title,
