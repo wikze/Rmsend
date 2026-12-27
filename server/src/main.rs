@@ -529,4 +529,60 @@ mod tests {
         .expect("timed out replaying > PEER_CHANNEL_CAPACITY offline messages");
         assert_eq!(count, 40);
     }
+
+    #[tokio::test]
+    async fn client_falls_back_to_legacy_query_auth_on_old_server() {
+        use axum::extract::{Query, WebSocketUpgrade};
+        use axum::response::Response;
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct LegacyQuery {
+            #[serde(default)]
+            a: Option<String>,
+            #[serde(default)]
+            k: Option<String>,
+        }
+
+        async fn legacy_ws(
+            ws: WebSocketUpgrade,
+            Query(q): Query<LegacyQuery>,
+        ) -> Result<Response, StatusCode> {
+            // Deliberately ignore X-Channel-Auth / Authorization headers to mimic an older server.
+            if q.a.as_deref() != Some("legacy-auth-tok") || q.k.as_deref() != Some("legacy-srv-tok")
+            {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Ok(ws.on_upgrade(|mut socket| async move {
+                use axum::extract::ws::Message;
+                let hello = serde_json::to_string(&WsServerMessage::Hello {
+                    client: localsend::webrtc::signaling::ClientInfo::from(
+                        peer_info("PC", "tok-pc"),
+                        Uuid::new_v4(),
+                    ),
+                    peers: Vec::new(),
+                })
+                .unwrap();
+                let _ = socket.send(Message::Text(hello.into())).await;
+            }))
+        }
+
+        let app = Router::new().route("/v1/ws", get(legacy_ws));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let ch = ChannelAuth {
+            channel_id: "legacy-ch".to_string(),
+            auth_token: Some("legacy-auth-tok".to_string()),
+            server_token: Some("legacy-srv-tok".to_string()),
+        };
+        let uri = format!("ws://{addr}/v1/ws");
+        let conn = SignalingConnection::connect_with_channel(&uri, &peer_info("PC", "tok-pc"), Some(&ch))
+            .await
+            .expect("expected client to transparently fall back to ?a=/?k= query auth");
+        assert_eq!(conn.client.alias, "PC");
+    }
 }

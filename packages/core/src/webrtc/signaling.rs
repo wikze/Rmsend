@@ -320,7 +320,48 @@ impl SignalingConnection {
         let redacted_uri = base_uri.split('?').next().unwrap_or(&base_uri);
         tracing::debug!("Connecting to the signaling server at {redacted_uri}");
 
-        let (ws_stream, _) = connect_async(request).await?;
+        let ws_stream = match connect_async(request).await {
+            Ok((stream, _)) => stream,
+            Err(tungstenite::Error::Http(resp)) => {
+                let status = resp.status().as_u16();
+                let has_auth_token = channel
+                    .and_then(|c| c.auth_token.as_deref())
+                    .filter(|s| !s.is_empty())
+                    .is_some();
+                let has_server_token = channel
+                    .and_then(|c| c.server_token.as_deref())
+                    .filter(|s| !s.is_empty())
+                    .is_some();
+                let should_fallback = (status == 401 && has_auth_token)
+                    || (status == 403 && has_server_token);
+
+                if !should_fallback {
+                    return Err(tungstenite::Error::Http(resp).into());
+                }
+
+                // Older deployed servers (or proxies stripping custom headers) only read
+                // `?a=` / `?k=` from the URL query string. Retry once transparently.
+                let mut legacy_uri = uri.clone();
+                if let Some(ch) = channel {
+                    if let Some(auth_token) = ch.auth_token.as_deref().filter(|s| !s.is_empty()) {
+                        legacy_uri.push_str("&a=");
+                        legacy_uri.push_str(&percent_encode_query_value(auth_token));
+                    }
+                    if let Some(server_token) =
+                        ch.server_token.as_deref().filter(|s| !s.is_empty())
+                    {
+                        legacy_uri.push_str("&k=");
+                        legacy_uri.push_str(&percent_encode_query_value(server_token));
+                    }
+                }
+                tracing::debug!(
+                    "Retrying signaling handshake with legacy query auth at {redacted_uri}"
+                );
+                let (stream, _) = connect_async(&legacy_uri).await?;
+                stream
+            }
+            Err(err) => return Err(err.into()),
+        };
 
         tracing::debug!("Connected to the signaling server. Waiting for hello...");
 
