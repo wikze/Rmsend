@@ -241,7 +241,7 @@ impl LsSignalingConnection {
         pin: Option<PinConfig>,
         files: Vec<FileDto>,
     ) -> anyhow::Result<RTCSendController> {
-        let (status_tx, status_rx) = mpsc::channel::<RTCStatus>(1);
+        let (status_tx, status_rx) = mpsc::channel::<RTCStatus>(8);
         let (selected_tx, selected_rx) = oneshot::channel::<HashSet<String>>();
         let (error_tx, error_rx) = mpsc::channel::<RTCFileError>(1);
         let (pin_tx, mut pin_rx) = mpsc::channel::<oneshot::Sender<String>>(1);
@@ -319,7 +319,7 @@ impl LsSignalingConnection {
         expecting_public_key: Option<ExpectingPublicKey>,
         pin: Option<PinConfig>,
     ) -> anyhow::Result<RTCReceiveController> {
-        let (status_tx, status_rx) = mpsc::channel::<RTCStatus>(1);
+        let (status_tx, status_rx) = mpsc::channel::<RTCStatus>(8);
         let (files_tx, files_rx) = oneshot::channel::<Vec<FileDto>>();
         let (selected_tx, selected_rx) = oneshot::channel::<Option<HashSet<String>>>();
         let (error_tx, error_rx) = mpsc::channel::<RTCFileError>(1);

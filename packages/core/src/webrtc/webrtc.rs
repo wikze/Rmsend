@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -19,6 +20,7 @@ use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
@@ -177,6 +179,41 @@ pub struct PinConfig {
 }
 
 const CHANNEL_LABEL: &str = "data";
+const SDP_ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeerTerminalState {
+    Failed(&'static str),
+    Disconnected,
+    Closed,
+}
+
+fn summarize_sdp_candidates(sdp: &str) -> (usize, usize, usize) {
+    let mut host = 0usize;
+    let mut srflx = 0usize;
+    let mut relay = 0usize;
+    for line in sdp.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("a=candidate:") {
+            continue;
+        }
+        if trimmed.contains(" typ host") {
+            host += 1;
+        } else if trimmed.contains(" typ srflx") {
+            srflx += 1;
+        } else if trimmed.contains(" typ relay") {
+            relay += 1;
+        }
+    }
+    (host, srflx, relay)
+}
+
+fn format_candidate_diag(local_sdp: &str, remote_sdp: &str) -> String {
+    let (lh, ls, lr) = summarize_sdp_candidates(local_sdp);
+    let (rh, rs, rr) = summarize_sdp_candidates(remote_sdp);
+    format!("本端候选 host={lh}/srflx={ls}/relay={lr}, 对端候选 host={rh}/srflx={rs}/relay={rr}")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IceServerConfig {
@@ -236,84 +273,100 @@ pub async fn send_offer(
     }));
 
     let mut receive_rx = to_receive_stream(&data_channel, 16);
+    let connected_flag = Arc::new(AtomicBool::new(false));
 
     let send_task = {
         let data_channel = Arc::clone(&data_channel);
         let status_tx = status_tx.clone();
+        let connected_flag = Arc::clone(&connected_flag);
         tokio::spawn(async move {
-            connected_rx
-                .recv()
-                .await
-                .ok_or_else(|| anyhow::anyhow!("Data channel not opened"))?;
+            let (nonce, remote_token, token_response) = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                async {
+                    connected_rx
+                        .recv()
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("Data channel not opened"))?;
 
-            wait_buffer_empty(&data_channel).await;
+                    wait_buffer_empty(&data_channel).await;
 
-            tracing::debug!("Data channel opened. Exchanging nonce...");
+                    tracing::debug!("Data channel opened. Exchanging nonce...");
 
-            // Nonce exchange
-            let nonce = {
-                let mut local_nonce = crypto::nonce::generate_nonce();
-                data_channel
-                    .send_text(&serde_json::to_string(&RTCNonceMessage {
-                        nonce: base64::encode(&local_nonce),
-                    })?)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Failed to send nonce: {e}"))?;
+                    // Nonce exchange
+                    let nonce = {
+                        let mut local_nonce = crypto::nonce::generate_nonce();
+                        data_channel
+                            .send_text(&serde_json::to_string(&RTCNonceMessage {
+                                nonce: base64::encode(&local_nonce),
+                            })?)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("Failed to send nonce: {e}"))?;
 
-                let mut remote_nonce = receive_nonce(&mut receive_rx).await?;
+                        let mut remote_nonce = receive_nonce(&mut receive_rx).await?;
 
-                // Final nonce: sender_nonce || receiver_nonce
-                local_nonce.append(&mut remote_nonce);
-                local_nonce
-            };
+                        // Final nonce: sender_nonce || receiver_nonce
+                        local_nonce.append(&mut remote_nonce);
+                        local_nonce
+                    };
 
-            tracing::debug!("Nonce exchanged. Exchanging token...");
+                    tracing::debug!("Nonce exchanged. Exchanging token...");
 
-            // Token exchange
-            let local_token = crypto::token::generate_token_nonce(&signing_key, &nonce)
-                .map_err(|e| anyhow::anyhow!("Failed to generate token: {e}"))?;
+                    // Token exchange
+                    let local_token = crypto::token::generate_token_nonce(&signing_key, &nonce)
+                        .map_err(|e| anyhow::anyhow!("Failed to generate token: {e}"))?;
 
-            data_channel
-                .send_text(&serde_json::to_string(&RTCTokenRequest {
-                    token: local_token,
-                })?)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to send token: {e}"))?;
+                    data_channel
+                        .send_text(&serde_json::to_string(&RTCTokenRequest {
+                            token: local_token,
+                        })?)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Failed to send token: {e}"))?;
 
-            let token_response: RTCTokenResponse = match receive_rx.recv().await {
-                Some(msg) => {
-                    if !msg.is_string {
-                        return Err(anyhow::anyhow!("Expected string message"));
-                    }
+                    let token_response: RTCTokenResponse = match receive_rx.recv().await {
+                        Some(msg) => {
+                            if !msg.is_string {
+                                return Err(anyhow::anyhow!("Expected string message"));
+                            }
 
-                    serde_json::from_slice(&msg.data)?
-                }
-                None => {
-                    return Err(anyhow::anyhow!("Failed to receive token response"));
-                }
-            };
-
-            let remote_token = match &token_response {
-                RTCTokenResponse::Ok { token } | RTCTokenResponse::PinRequired { token } => {
-                    if let Some(expecting_public_key) = expecting_public_key {
-                        if !crypto::token::verify_token_nonce(
-                            &*expecting_public_key,
-                            &token,
-                            &nonce,
-                        ) {
-                            return Err(anyhow::anyhow!("Invalid token signature or nonce"));
+                            serde_json::from_slice(&msg.data)?
                         }
-                    }
-                    token.to_owned()
-                }
-                RTCTokenResponse::InvalidSignature => {
-                    return Err(anyhow::anyhow!(
-                        "Invalid token signature from receiving peer"
-                    ));
-                }
-            };
+                        None => {
+                            return Err(anyhow::anyhow!("Failed to receive token response"));
+                        }
+                    };
 
-            tracing::debug!("Tokens exchanged.");
+                    let remote_token = match &token_response {
+                        RTCTokenResponse::Ok { token } | RTCTokenResponse::PinRequired { token } => {
+                            if let Some(expecting_public_key) = expecting_public_key {
+                                if !crypto::token::verify_token_nonce(
+                                    &*expecting_public_key,
+                                    &token,
+                                    &nonce,
+                                ) {
+                                    return Err(anyhow::anyhow!("Invalid token signature or nonce"));
+                                }
+                            }
+                            token.to_owned()
+                        }
+                        RTCTokenResponse::InvalidSignature => {
+                            return Err(anyhow::anyhow!(
+                                "Invalid token signature from receiving peer"
+                            ));
+                        }
+                    };
+
+                    tracing::debug!("Tokens exchanged.");
+
+                    Ok::<_, anyhow::Error>((nonce, remote_token, token_response))
+                },
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "建立 P2P/中继数据通道超时（{}秒）",
+                    CONNECT_TIMEOUT.as_secs()
+                )
+            })??;
 
             if let RTCTokenResponse::PinRequired { .. } = token_response {
                 tracing::debug!("PIN challenge by receiver... (I need to send correct PIN)");
@@ -382,6 +435,7 @@ pub async fn send_offer(
                 .await?;
             }
 
+            connected_flag.store(true, Ordering::SeqCst);
             status_tx.send(RTCStatus::Connected).await?;
 
             {
@@ -605,35 +659,75 @@ pub async fn send_offer(
 
     signaling
         .on_answer(session_id, |message| {
-            tx_answer.send(message.sdp).unwrap();
+            let _ = tx_answer.send(message.sdp);
         })
         .await;
 
-    let remote_desc = rx_answer.await?;
+    let remote_desc = match tokio::time::timeout(SDP_ANSWER_TIMEOUT, rx_answer).await {
+        Ok(Ok(sdp)) => sdp,
+        Ok(Err(e)) => {
+            send_task.abort();
+            let _ = peer_connection.close().await;
+            return Err(e.into());
+        }
+        Err(_) => {
+            send_task.abort();
+            let _ = peer_connection.close().await;
+            return Err(anyhow::anyhow!(
+                "等待对方响应连接超时（{}秒）",
+                SDP_ANSWER_TIMEOUT.as_secs()
+            ));
+        }
+    };
 
     if let Err(e) = status_tx.send(RTCStatus::SdpExchanged).await {
-        peer_connection.close().await?;
+        send_task.abort();
+        let _ = peer_connection.close().await;
         return Err(e.into());
     }
 
-    let answer = RTCSessionDescription::answer(decode_sdp(&remote_desc)?)?;
+    let remote_desc_sdp = decode_sdp(&remote_desc)?;
+    let candidate_diag = format_candidate_diag(&local_description.sdp, &remote_desc_sdp);
+    tracing::info!("WebRTC SDP exchanged ({candidate_diag})");
+    let answer = RTCSessionDescription::answer(remote_desc_sdp)?;
 
     peer_connection.set_remote_description(answer).await?;
 
+    let mut send_task = send_task;
     tokio::select! {
-        result = send_task => {
+        result = &mut send_task => {
             match result {
                 Ok(Ok(_)) => tracing::debug!("Sending done."),
-                Ok(Err(result)) => {
-                    return Err(result);
+                Ok(Err(err)) => {
+                    let _ = peer_connection.close().await;
+                    if !connected_flag.load(Ordering::SeqCst) {
+                        return Err(anyhow::anyhow!("{err}（{candidate_diag}）"));
+                    }
+                    return Err(err);
                 },
                 Err(e) => {
+                    let _ = peer_connection.close().await;
                     tracing::error!("Sending error: {e}");
                     return Err(anyhow::anyhow!("Sending error: {e}"));
                 }
             }
         }
-        _ = done_rx.recv() => {}
+        terminal = done_rx.recv() => {
+            match terminal {
+                Some(PeerTerminalState::Failed(reason)) => {
+                    send_task.abort();
+                    let _ = peer_connection.close().await;
+                    return Err(anyhow::anyhow!("{reason}（{candidate_diag}）"));
+                }
+                Some(PeerTerminalState::Disconnected | PeerTerminalState::Closed) | None => {
+                    if !connected_flag.load(Ordering::SeqCst) {
+                        send_task.abort();
+                        let _ = peer_connection.close().await;
+                        return Err(anyhow::anyhow!("P2P/中继连接断开（{candidate_diag}）"));
+                    }
+                }
+            }
+        }
     }
 
     let _ = status_tx.send(RTCStatus::Finished).await;
@@ -663,7 +757,8 @@ pub async fn accept_offer(
 ) -> Result<()> {
     let (peer_connection, mut done_rx) = create_peer_connection(ice_servers).await?;
 
-    let (data_channel_tx, mut data_channel_rx) = mpsc::channel::<Arc<RTCDataChannel>>(1);
+    let (data_channel_tx, mut data_channel_rx) =
+        mpsc::channel::<(Arc<RTCDataChannel>, mpsc::Receiver<DataChannelMessage>)>(1);
 
     peer_connection.on_data_channel(Box::new(move |d: Arc<RTCDataChannel>| {
         if d.label() != CHANNEL_LABEL {
@@ -672,86 +767,101 @@ pub async fn accept_offer(
 
         let data_channel_tx = data_channel_tx.clone();
         Box::pin(async move {
+            // Register on_message before returning so rtc_dc.handle_open() cannot
+            // drop the sender's immediate RTCNonceMessage in read_loop.
+            let receive_rx = to_receive_stream(&d, 16);
             let d_clone = Arc::clone(&d);
             d.on_open(Box::new(move || {
-                let _ = data_channel_tx.try_send(d_clone);
+                let _ = data_channel_tx.try_send((d_clone, receive_rx));
 
                 Box::pin(async {})
             }));
         })
     }));
 
+    let connected_flag = Arc::new(AtomicBool::new(false));
     let receive_task = {
         let status_tx = status_tx.clone();
+        let connected_flag = Arc::clone(&connected_flag);
         tokio::spawn(async move {
-            let Some(data_channel) = data_channel_rx.recv().await else {
-                return Err::<(), anyhow::Error>(anyhow::anyhow!("Data channel not found"));
-            };
+            let (data_channel, mut receive_rx) = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                async {
+                    let Some((data_channel, mut receive_rx)) = data_channel_rx.recv().await else {
+                        return Err::<_, anyhow::Error>(anyhow::anyhow!("Data channel not found"));
+                    };
 
-            // We convert on_message to a stream of messages
-            // to improve readability using a sequential implementation
-            let mut receive_rx = to_receive_stream(&data_channel, 16);
+                    tracing::debug!("Data channel opened. Exchanging nonce...");
 
-            tracing::debug!("Data channel opened. Exchanging nonce...");
+                    // Nonce exchange
+                    let nonce = {
+                        let mut remote_nonce = receive_nonce(&mut receive_rx).await?;
 
-            // Nonce exchange
-            let nonce = {
-                let mut remote_nonce = receive_nonce(&mut receive_rx).await?;
+                        let mut local_nonce = crypto::nonce::generate_nonce();
+                        data_channel
+                            .send_text(&serde_json::to_string(&RTCNonceMessage {
+                                nonce: base64::encode(&local_nonce),
+                            })?)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("Failed to send nonce: {e}"))?;
 
-                let mut local_nonce = crypto::nonce::generate_nonce();
-                data_channel
-                    .send_text(&serde_json::to_string(&RTCNonceMessage {
-                        nonce: base64::encode(&local_nonce),
-                    })?)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Failed to send nonce: {e}"))?;
+                        // Final nonce: sender_nonce || receiver_nonce
+                        remote_nonce.append(&mut local_nonce);
+                        remote_nonce
+                    };
 
-                // Final nonce: sender_nonce || receiver_nonce
-                remote_nonce.append(&mut local_nonce);
-                remote_nonce
-            };
+                    tracing::debug!("Nonce exchanged. Exchanging token...");
 
-            tracing::debug!("Nonce exchanged. Exchanging token...");
+                    // Token exchange
+                    let remote_token = match receive_rx.recv().await {
+                        Some(msg) => {
+                            if !msg.is_string {
+                                return Err(anyhow::anyhow!("Expected string message"));
+                            }
 
-            // Token exchange
-            let remote_token = match receive_rx.recv().await {
-                Some(msg) => {
-                    if !msg.is_string {
-                        return Err(anyhow::anyhow!("Expected string message"));
+                            serde_json::from_slice::<RTCTokenRequest>(&msg.data)?.token
+                        }
+                        None => {
+                            return Err(anyhow::anyhow!("Failed to receive token"));
+                        }
+                    };
+
+                    if let Some(expecting_public_key) = expecting_public_key {
+                        // Optionally, verify the token signature
+                        if !crypto::token::verify_token_nonce(&*expecting_public_key, &remote_token, &nonce)
+                        {
+                            data_channel
+                                .send_text(&serde_json::to_string(&RTCTokenResponse::InvalidSignature)?)
+                                .await?;
+                            wait_buffer_empty(&data_channel).await;
+                            return Err(anyhow::anyhow!("Invalid token signature or nonce"));
+                        }
+                        tracing::debug!("Token signature verified.");
                     }
 
-                    serde_json::from_slice::<RTCTokenRequest>(&msg.data)?.token
-                }
-                None => {
-                    return Err(anyhow::anyhow!("Failed to receive token"));
-                }
-            };
+                    {
+                        let local_token = crypto::token::generate_token_nonce(&signing_key, &nonce)
+                            .map_err(|e| anyhow::anyhow!("Failed to generate token: {e}"))?;
 
-            if let Some(expecting_public_key) = expecting_public_key {
-                // Optionally, verify the token signature
-                if !crypto::token::verify_token_nonce(&*expecting_public_key, &remote_token, &nonce)
-                {
-                    data_channel
-                        .send_text(&serde_json::to_string(&RTCTokenResponse::InvalidSignature)?)
-                        .await?;
-                    wait_buffer_empty(&data_channel).await;
-                    return Err(anyhow::anyhow!("Invalid token signature or nonce"));
-                }
-                tracing::debug!("Token signature verified.");
-            }
+                        data_channel
+                            .send_text(&serde_json::to_string(&match pin {
+                                Some(_) => RTCTokenResponse::PinRequired { token: local_token },
+                                None => RTCTokenResponse::Ok { token: local_token },
+                            })?)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("Failed to send token: {e}"))?;
+                    }
 
-            {
-                let local_token = crypto::token::generate_token_nonce(&signing_key, &nonce)
-                    .map_err(|e| anyhow::anyhow!("Failed to generate token: {e}"))?;
-
-                data_channel
-                    .send_text(&serde_json::to_string(&match pin {
-                        Some(_) => RTCTokenResponse::PinRequired { token: local_token },
-                        None => RTCTokenResponse::Ok { token: local_token },
-                    })?)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Failed to send token: {e}"))?;
-            }
+                    Ok((data_channel, receive_rx))
+                },
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "建立 P2P/中继数据通道超时（{}秒）",
+                    CONNECT_TIMEOUT.as_secs()
+                )
+            })??;
 
             if let Some(pin) = &pin {
                 tracing::debug!("PIN required. Challenging...");
@@ -846,6 +956,7 @@ pub async fn accept_offer(
                 }
             };
 
+            connected_flag.store(true, Ordering::SeqCst);
             status_tx.send(RTCStatus::Connected).await?;
 
             tracing::debug!("Received file list.");
@@ -1039,7 +1150,7 @@ pub async fn accept_offer(
     };
 
     let remote_desc_sdp = decode_sdp(&offer.sdp)?;
-    let remote_desc = RTCSessionDescription::offer(remote_desc_sdp)?;
+    let remote_desc = RTCSessionDescription::offer(remote_desc_sdp.clone())?;
     peer_connection.set_remote_description(remote_desc).await?;
 
     let answer = peer_connection.create_answer(None).await?;
@@ -1053,6 +1164,9 @@ pub async fn accept_offer(
         .await
         .ok_or_else(|| anyhow::anyhow!("generate local_description failed!"))?;
 
+    let candidate_diag = format_candidate_diag(&local_description.sdp, &remote_desc_sdp);
+    tracing::info!("WebRTC SDP answered ({candidate_diag})");
+
     signaling
         .send_answer(
             offer.session_id.clone(),
@@ -1062,25 +1176,46 @@ pub async fn accept_offer(
         .await?;
 
     if let Err(e) = status_tx.send(RTCStatus::SdpExchanged).await {
-        peer_connection.close().await?;
+        receive_task.abort();
+        let _ = peer_connection.close().await;
         return Err(e.into());
     }
 
+    let mut receive_task = receive_task;
     tokio::select! {
-        result = receive_task => {
+        result = &mut receive_task => {
             match result {
                 Ok(Ok(_)) => tracing::debug!("Receiving done."),
-                Ok(Err(result)) => {
-                    return Err(result);
+                Ok(Err(err)) => {
+                    let _ = peer_connection.close().await;
+                    if !connected_flag.load(Ordering::SeqCst) {
+                        return Err(anyhow::anyhow!("{err}（{candidate_diag}）"));
+                    }
+                    return Err(err);
                 },
                 Err(e) => {
+                    let _ = peer_connection.close().await;
                     tracing::error!("Receiving error: {e}");
                     return Err(anyhow::anyhow!("Receiving error: {e}"));
                 }
             }
         }
-        _ = done_rx.recv() => {
-            tracing::debug!("Peer connection remotely closed.");
+        terminal = done_rx.recv() => {
+            match terminal {
+                Some(PeerTerminalState::Failed(reason)) => {
+                    receive_task.abort();
+                    let _ = peer_connection.close().await;
+                    return Err(anyhow::anyhow!("{reason}（{candidate_diag}）"));
+                }
+                Some(PeerTerminalState::Disconnected | PeerTerminalState::Closed) | None => {
+                    if !connected_flag.load(Ordering::SeqCst) {
+                        receive_task.abort();
+                        let _ = peer_connection.close().await;
+                        return Err(anyhow::anyhow!("P2P/中继连接断开（{candidate_diag}）"));
+                    }
+                    tracing::debug!("Peer connection remotely closed.");
+                }
+            }
         }
     }
 
@@ -1092,7 +1227,7 @@ pub async fn accept_offer(
 
 async fn create_peer_connection(
     ice_servers: Vec<IceServerConfig>,
-) -> Result<(Arc<RTCPeerConnection>, mpsc::Receiver<()>)> {
+) -> Result<(Arc<RTCPeerConnection>, mpsc::Receiver<PeerTerminalState>)> {
     let api = APIBuilder::new().build();
 
     let config = RTCConfiguration {
@@ -1102,11 +1237,30 @@ async fn create_peer_connection(
 
     let peer_connection = api.new_peer_connection(config).await?;
 
-    let (done_tx, done_rx) = mpsc::channel::<()>(1);
+    let (done_tx, done_rx) = mpsc::channel::<PeerTerminalState>(4);
 
+    let pc_done_tx = done_tx.clone();
     peer_connection.on_peer_connection_state_change(Box::new(move |s: RTCPeerConnectionState| {
-        if s == RTCPeerConnectionState::Disconnected {
-            let _ = done_tx.try_send(());
+        tracing::debug!("WebRTC peer connection state changed: {s}");
+        match s {
+            RTCPeerConnectionState::Failed => {
+                let _ = pc_done_tx.try_send(PeerTerminalState::Failed("ICE/DTLS 连接失败"));
+            }
+            RTCPeerConnectionState::Disconnected => {
+                let _ = pc_done_tx.try_send(PeerTerminalState::Disconnected);
+            }
+            RTCPeerConnectionState::Closed => {
+                let _ = pc_done_tx.try_send(PeerTerminalState::Closed);
+            }
+            _ => {}
+        }
+        Box::pin(async {})
+    }));
+
+    peer_connection.on_ice_connection_state_change(Box::new(move |s: RTCIceConnectionState| {
+        tracing::debug!("WebRTC ICE connection state changed: {s}");
+        if s == RTCIceConnectionState::Failed {
+            let _ = done_tx.try_send(PeerTerminalState::Failed("ICE 打洞/中继失败"));
         }
         Box::pin(async {})
     }));
@@ -1389,6 +1543,32 @@ fn to_receive_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_summarize_sdp_candidates() {
+        let sdp = "\
+v=0
+a=candidate:1 1 UDP 2122260223 192.168.1.2 50000 typ host
+a=candidate:2 1 UDP 2122260223 10.0.0.2 50001 typ host
+a=candidate:3 1 UDP 1686052607 1.2.3.4 50002 typ srflx raddr 192.168.1.2 rport 50000
+a=candidate:4 1 UDP 41885439 5.6.7.8 49152 typ relay raddr 1.2.3.4 rport 50002
+a=candidate:5 1 UDP 41885439 5.6.7.8 49153 typ relay raddr 1.2.3.4 rport 50003
+";
+        assert_eq!(summarize_sdp_candidates(sdp), (2, 1, 2));
+        let diag = format_candidate_diag(sdp, "v=0\na=candidate:1 1 UDP 1 10.0.0.3 1234 typ host\n");
+        assert!(diag.contains("本端候选 host=2/srflx=1/relay=2"));
+        assert!(diag.contains("对端候选 host=1/srflx=0/relay=0"));
+    }
+
+    #[tokio::test]
+    async fn test_create_peer_connection_reports_closed_state() {
+        let (pc, mut done_rx) = create_peer_connection(vec![]).await.unwrap();
+        pc.close().await.unwrap();
+        let state = tokio::time::timeout(Duration::from_secs(2), done_rx.recv())
+            .await
+            .expect("timed out waiting for closed state");
+        assert_eq!(state, Some(PeerTerminalState::Closed));
+    }
 
     #[test]
     fn test_to_rtc_ice_servers_stun_and_turn() {

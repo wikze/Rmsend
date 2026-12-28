@@ -461,7 +461,7 @@ class _ServerProfileEditDialogState extends State<_ServerProfileEditDialog> {
                 tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
                 childrenPadding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
                 title: Text('STUN / TURN 高级设置', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
-                subtitle: Text('可选，用于严格 NAT 穿透与免费/自建中继兜底', style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant)),
+                subtitle: Text('填写后，不在同一网络且无法直连时，会自动通过服务器帮忙转发大文件', style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant)),
                 children: [
                   TextField(controller: _stunController, decoration: rmsendFieldDecoration(context, 'STUN 服务器（逗号分隔）')),
                   const SizedBox(height: 12),
@@ -471,7 +471,7 @@ class _ServerProfileEditDialogState extends State<_ServerProfileEditDialog> {
                       context,
                       'TURN 地址（可选）',
                       hintText: 'free.expressturn.com:3478 或 turn:host:3478',
-                      helperText: '支持直接粘贴裸地址（自动补全 turn:）或逗号分隔多条',
+                      helperText: '直接粘贴地址即可（如 1.2.3.4:3478，仅支持 UDP）',
                     ),
                   ),
                   const SizedBox(height: 12),

@@ -1384,7 +1384,7 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
                   _isMqtt ? '高级设置（公共节点 / 免费 TURN）' : (isNew && selectedProfile != null ? '临时覆盖 STUN / TURN（可选）' : 'STUN / TURN 高级设置'),
                   style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
-                subtitle: Text('可选，用于严格 NAT 穿透与免费/自建中继兜底', style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant)),
+                subtitle: Text('填写后，不在同一网络且无法直连时，会自动通过服务器帮忙转发大文件', style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant)),
                 children: [
                   if (_isMqtt) ...[
                     TextField(
@@ -1405,7 +1405,7 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
                       context,
                       'TURN 地址（可选，用于中继兜底）',
                       hintText: 'free.expressturn.com:3478 或 turn:host:3478',
-                      helperText: '支持直接粘贴裸地址（自动补全 turn:）或逗号分隔多条',
+                      helperText: '直接粘贴地址即可（如 1.2.3.4:3478，仅支持 UDP）',
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -1562,7 +1562,7 @@ class _ChannelShareDialogState extends State<_ChannelShareDialog> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('包含 TURN 中继凭据'),
-                      subtitle: const Text('默认关闭（仅 P2P 直连），避免中继流量被长期消耗；仅在无法直连或导入自己设备时开启'),
+                      subtitle: const Text('开启后，对方和他人无法直连时也能通过你的服务器转发文件（会消耗你的服务器流量）；不开启时，仅在你和对方互传时才会用你的服务器帮忙转发。'),
                       value: _includeTurn,
                       onChanged: (v) => setState(() => _includeTurn = v),
                     ),

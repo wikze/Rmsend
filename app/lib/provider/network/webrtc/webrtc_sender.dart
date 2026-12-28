@@ -213,6 +213,8 @@ Future<void> _runSendFlow({
   var p2pEstablished = false;
   var declinedOrPinFailed = false;
   var fallbackTriggered = false;
+  final statusDone = Completer<void>();
+  String? lastStatusError;
 
   Future<void> trySmallFileFallbackOrFail(String reason) async {
     if (fallbackTriggered || session.cancelled || session.isDone) {
@@ -265,7 +267,9 @@ Future<void> _runSendFlow({
     } else {
       session.update(
         _WebRTCSendUiState(
-          label: 'P2P 打洞失败（$reason），文件超过 2MB 托底上限。建议同 Wi-Fi 局域网直连，或在频道设置中配置免费/自建 TURN 中继。',
+          label:
+              'P2P 打洞/中继失败（$reason），文件超过 2MB 托底上限。'
+              '建议同 Wi-Fi 局域网直连；若使用自建 TURN，请确认 UDP 3478、UDP 49152-49352 与 external-ip 配置正确，且频道已填入 TURN 凭据。',
           progress: session.currentProgress,
           done: true,
           isError: true,
@@ -316,37 +320,50 @@ Future<void> _runSendFlow({
       return;
     }
 
-    statusSub = controller.listenStatus().listen((status) {
-      if (session.cancelled) {
-        return;
-      }
-      switch (status) {
-        case RTCStatus_SdpExchanged():
-          session.updateWith(label: '已交换连接信息，正在打洞/中继...');
-        case RTCStatus_Connected():
-          p2pEstablished = true;
-          session.updateWith(label: '已连接，等待对方确认接收...');
-        case RTCStatus_PinRequired():
-          session.updateWith(label: '需要验证 PIN...');
-        case RTCStatus_TooManyAttempts():
-          declinedOrPinFailed = true;
-          session.update(const _WebRTCSendUiState(label: 'PIN 错误次数过多', progress: 0, done: true, isError: true));
-        case RTCStatus_Declined():
-          declinedOrPinFailed = true;
-          session.update(const _WebRTCSendUiState(label: '对方已拒绝接收', progress: 0, done: true));
-        case RTCStatus_Sending():
-          p2pEstablished = true;
-          session.updateWith(label: '正在发送文件...');
-        case RTCStatus_Finished():
-          session.update(const _WebRTCSendUiState(label: '发送完成', progress: 1, done: true));
-        case RTCStatus_Error(field0: final err):
-          if (!p2pEstablished && !declinedOrPinFailed) {
-            unawaited(trySmallFileFallbackOrFail(err));
-          } else {
-            session.update(_WebRTCSendUiState(label: '传输失败：$err', progress: session.currentProgress, done: true, isError: true));
-          }
-      }
-    });
+    statusSub = controller.listenStatus().listen(
+      (status) {
+        if (session.cancelled) {
+          return;
+        }
+        switch (status) {
+          case RTCStatus_SdpExchanged():
+            session.updateWith(label: '已交换连接信息，正在打洞/中继...');
+          case RTCStatus_Connected():
+            p2pEstablished = true;
+            session.updateWith(label: '已连接，等待对方确认接收...');
+          case RTCStatus_PinRequired():
+            session.updateWith(label: '需要验证 PIN...');
+          case RTCStatus_TooManyAttempts():
+            declinedOrPinFailed = true;
+            session.update(const _WebRTCSendUiState(label: 'PIN 错误次数过多', progress: 0, done: true, isError: true));
+          case RTCStatus_Declined():
+            declinedOrPinFailed = true;
+            session.update(const _WebRTCSendUiState(label: '对方已拒绝接收', progress: 0, done: true));
+          case RTCStatus_Sending():
+            p2pEstablished = true;
+            session.updateWith(label: '正在发送文件...');
+          case RTCStatus_Finished():
+            session.update(const _WebRTCSendUiState(label: '发送完成', progress: 1, done: true));
+          case RTCStatus_Error(field0: final err):
+            lastStatusError = err;
+            if (!p2pEstablished && !declinedOrPinFailed) {
+              unawaited(trySmallFileFallbackOrFail(err));
+            } else {
+              session.update(_WebRTCSendUiState(label: '传输失败：$err', progress: session.currentProgress, done: true, isError: true));
+            }
+        }
+      },
+      onDone: () {
+        if (!statusDone.isCompleted) {
+          statusDone.complete();
+        }
+      },
+      onError: (Object _) {
+        if (!statusDone.isCompleted) {
+          statusDone.complete();
+        }
+      },
+    );
 
     errorSub = controller.listenError().listen((fileError) {
       if (session.cancelled) {
@@ -436,13 +453,17 @@ Future<void> _runSendFlow({
       );
     }
   } catch (e) {
+    if (!statusDone.isCompleted && !fallbackTriggered && !session.cancelled && !session.isDone) {
+      await statusDone.future.timeout(const Duration(milliseconds: 250), onTimeout: () {});
+    }
     if (!session.cancelled && !session.isDone && !fallbackTriggered) {
+      final errorText = lastStatusError ?? e.toString();
       if (!p2pEstablished && !declinedOrPinFailed) {
-        await trySmallFileFallbackOrFail(e.toString());
+        await trySmallFileFallbackOrFail(errorText);
       } else {
         session.update(
           _WebRTCSendUiState(
-            label: '发送失败：$e',
+            label: '发送失败：$errorText',
             progress: session.currentProgress,
             done: true,
             isError: true,

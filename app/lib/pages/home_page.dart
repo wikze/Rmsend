@@ -66,6 +66,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> with Refena {
+  final _chatTabKey = GlobalKey<ChatTabState>();
   bool _dragAndDropIndicator = false;
 
   @override
@@ -96,6 +97,17 @@ class _HomePageState extends State<HomePage> with Refena {
         });
       },
       onDragDone: (event) async {
+        if (_dragAndDropIndicator) {
+          setState(() {
+            _dragAndDropIndicator = false;
+          });
+        }
+
+        if (vm.currentTab == HomeTab.chat) {
+          await _chatTabKey.currentState?.handleDroppedItems(event.files);
+          return;
+        }
+
         // the drop may contain a mix of files and directories
         final droppedDirectories = event.files.where((file) => Directory(file.path).existsSync()).toList();
         final droppedFiles = event.files.where((file) => !Directory(file.path).existsSync()).toList();
@@ -160,28 +172,49 @@ class _HomePageState extends State<HomePage> with Refena {
                     PageView(
                       controller: vm.controller,
                       physics: const NeverScrollableScrollPhysics(),
-                      children: const [
-                        ReceiveTab(),
-                        SendTab(),
-                        ChatTab(),
-                        ChannelsTab(),
-                        SettingsTab(),
+                      children: [
+                        const ReceiveTab(),
+                        const SendTab(),
+                        ChatTab(key: _chatTabKey),
+                        const ChannelsTab(),
+                        const SettingsTab(),
                       ],
                     ),
                     if (_dragAndDropIndicator)
-                      Container(
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).scaffoldBackgroundColor,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.file_download, size: 128),
-                            const SizedBox(height: 30),
-                            Text(t.sendTab.placeItems, style: Theme.of(context).textTheme.titleLarge),
-                          ],
-                        ),
+                      Builder(
+                        builder: (context) {
+                          final isChat = vm.currentTab == HomeTab.chat;
+                          final chatInfo = isChat ? _chatTabKey.currentState?.getDropOverlayInfo() : null;
+                          final subtitle = chatInfo?.subtitle;
+                          return Container(
+                            width: double.infinity,
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).scaffoldBackgroundColor.withValues(alpha: 0.94),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(isChat ? Icons.upload_file_rounded : Icons.file_download, size: 128),
+                                const SizedBox(height: 30),
+                                Text(
+                                  chatInfo?.title ?? t.sendTab.placeItems,
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                  textAlign: TextAlign.center,
+                                ),
+                                if (subtitle != null) ...[
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    subtitle,
+                                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
                       ),
                   ],
                 ),

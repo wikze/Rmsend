@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:collection/collection.dart';
 import 'package:file_selector/file_selector.dart';
@@ -23,12 +24,17 @@ import 'package:localsend_app/provider/network/webrtc/webrtc_sender.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/send_ignore.dart';
 import 'package:localsend_app/util/system_date_time_formatter.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/clipboard_sync_settings_content.dart';
 import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:localsend_isolates/model/device.dart';
+import 'package:localsend_isolates/rust/api/metadata.dart';
+import 'package:localsend_isolates/rust/api/model.dart' show FileMetadata;
 import 'package:localsend_isolates/rust/api/webrtc.dart';
+import 'package:localsend_isolates/util/file_path_helper.dart';
+import 'package:path/path.dart' as p;
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -161,6 +167,67 @@ class _PeerTarget {
   });
 }
 
+/// Converts dropped files and directories into a deduplicated list of [CrossFile]s,
+/// recursively expanding directories while respecting [SendIgnore].
+Future<List<CrossFile>> collectCrossFilesFromDroppedItems(
+  List<XFile> items, {
+  Future<FileMetadata?> Function(String path)? metadataReader,
+  Future<CrossFile> Function(XFile file)? fileConverter,
+}) async {
+  final readMeta = metadataReader ?? (String path) => readFileMetadata(path: path);
+  final convertFile = fileConverter ?? CrossFileConverters.convertXFile;
+  final result = <CrossFile>[];
+
+  void addIfUnique(CrossFile file) {
+    if (!result.any((existing) => existing.isSameFile(otherFile: file))) {
+      result.add(file);
+    }
+  }
+
+  for (final item in items) {
+    final path = item.path;
+    if (path.isNotEmpty && Directory(path).existsSync()) {
+      final directoryName = p.basename(path);
+      final sendIgnore = SendIgnore();
+      await for (final entity in Directory(path).list(recursive: true)) {
+        if (entity is! File) {
+          continue;
+        }
+        final innerRelative = p.relative(entity.path, from: path).replaceAll('\\', '/');
+        final relative = '$directoryName/$innerRelative';
+        if (sendIgnore.isIgnoreFile(p.basename(entity.path))) {
+          sendIgnore.loadIgnoreContent(
+            parentPath: innerRelative.contains('/') ? p.dirname(innerRelative) : null,
+            ignoreContents: await entity.readAsLines(),
+          );
+          continue;
+        }
+        if (sendIgnore.isIgnored(innerRelative)) {
+          continue;
+        }
+        final metadata = await readMeta(entity.path);
+        addIfUnique(
+          CrossFile(
+            name: relative,
+            fileType: relative.guessFileType(),
+            size: entity.lengthSync(),
+            thumbnail: null,
+            asset: null,
+            path: entity.path,
+            bytes: null,
+            lastModified: metadata?.modified,
+            lastAccessed: metadata?.accessed,
+          ),
+        );
+      }
+    } else {
+      addIfUnique(await convertFile(item));
+    }
+  }
+
+  return result;
+}
+
 /// Dedicated per-channel chat and clipboard tab.
 ///
 /// Each configured public channel gets its own isolated room, plus a synthetic
@@ -169,10 +236,10 @@ class ChatTab extends StatefulWidget {
   const ChatTab({super.key});
 
   @override
-  State<ChatTab> createState() => _ChatTabState();
+  State<ChatTab> createState() => ChatTabState();
 }
 
-class _ChatTabState extends State<ChatTab> with Refena {
+class ChatTabState extends State<ChatTab> with Refena {
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
   late final FocusNode _inputFocusNode;
@@ -443,86 +510,153 @@ class _ChatTabState extends State<ChatTab> with Refena {
     }
   }
 
-  Future<void> _pickAndSendFiles(_ChatRoom room, _PeerTarget? selectedTarget, List<_PeerTarget> allTargets) async {
+  /// Returns contextual copy for the desktop drag-and-drop overlay while on the chat tab.
+  ({String title, String? subtitle}) getDropOverlayInfo() {
+    final rooms = _readCurrentRooms();
+    final activeRoom = _resolveActiveRoom(rooms, ref.read(chatSelectionProvider));
+    final targets = _buildTargetsForRoom(activeRoom, ref.read(nearbyDevicesProvider));
+    final activeTarget = _resolveActiveTarget(targets, ref.read(chatSelectionProvider));
+
+    if (activeRoom.isLan) {
+      if (activeTarget?.device != null) {
+        return (
+          title: '松开以直接发送给「${activeTarget!.device!.alias}」',
+          subtitle: '局域网直连传输',
+        );
+      }
+      return (
+        title: '当前未发现局域网设备',
+        subtitle: '请先扫描并选择目标设备',
+      );
+    }
+
+    if (activeTarget?.device != null) {
+      final peer = activeTarget!.device!;
+      return (
+        title: '松开以直接发送给「${peer.alias}」',
+        subtitle: '频道：${activeRoom.name}',
+      );
+    }
+
+    final onlinePeers = targets.where((t) => t.device != null).toList();
+    if (onlinePeers.isEmpty) {
+      return (
+        title: '当前频道暂无在线设备',
+        subtitle: '频道：${activeRoom.name}',
+      );
+    }
+    if (onlinePeers.length == 1) {
+      return (
+        title: '松开以直接发送给「${onlinePeers.first.device!.alias}」',
+        subtitle: '频道：${activeRoom.name}',
+      );
+    }
+    return (
+      title: '松开以选择「${activeRoom.name}」的在线设备并发送',
+      subtitle: '当前有 ${onlinePeers.length} 台在线设备',
+    );
+  }
+
+  /// Handles files or directories dropped onto the chat tab on desktop.
+  Future<void> handleDroppedItems(List<XFile> items) async {
+    if (items.isEmpty || !mounted) {
+      return;
+    }
+
+    final rooms = _readCurrentRooms();
+    final activeRoom = _resolveActiveRoom(rooms, ref.read(chatSelectionProvider));
+    final targets = _buildTargetsForRoom(activeRoom, ref.read(nearbyDevicesProvider));
+    final activeTarget = _resolveActiveTarget(targets, ref.read(chatSelectionProvider));
+
+    final targetDevice = await _resolveFileTargetDevice(
+      activeRoom,
+      activeTarget,
+      targets,
+      droppedCount: items.length,
+    );
+    if (targetDevice == null || !mounted) {
+      return;
+    }
+
+    List<CrossFile> files;
+    try {
+      files = await collectCrossFilesFromDroppedItems(items);
+    } catch (e) {
+      if (mounted) {
+        context.showSnackBar('读取拖入文件失败：$e');
+      }
+      return;
+    }
+
+    if (!mounted) {
+      return;
+    }
+    if (files.isEmpty) {
+      context.showSnackBar('拖入的内容中没有可发送的文件');
+      return;
+    }
+
+    await _sendFilesToTarget(activeRoom, targetDevice, files);
+  }
+
+  Future<Device?> _resolveFileTargetDevice(
+    _ChatRoom room,
+    _PeerTarget? selectedTarget,
+    List<_PeerTarget> allTargets, {
+    int? droppedCount,
+  }) async {
     Device? targetDevice = selectedTarget?.device;
 
     if (room.isLan) {
       if (targetDevice == null) {
         context.showSnackBar('当前未发现局域网设备，请先扫描');
-        return;
+        return null;
       }
-    } else if (targetDevice == null) {
-      final peers = allTargets.where((t) => t.device != null).map((t) => t.device!).toList();
-      if (peers.isEmpty) {
-        context.showSnackBar('当前频道暂无在线设备可接收文件');
-        return;
-      }
-      if (peers.length == 1) {
-        targetDevice = peers.first;
-      } else {
-        targetDevice = await showDialog<Device>(
-          context: context,
-          builder: (dialogContext) => SimpleDialog(
-            title: const Text('选择接收文件的设备'),
-            children: peers
-                .map(
-                  (peer) => SimpleDialogOption(
-                    onPressed: () => Navigator.of(dialogContext).pop(peer),
-                    child: Row(
-                      children: [
-                        Icon(peer.ip != null ? Icons.wifi : Icons.public, size: 18),
-                        const SizedBox(width: 10),
-                        Expanded(child: Text(peer.alias)),
-                        if (peer.ip != null)
-                          const Text(
-                            '同局域网直连',
-                            style: TextStyle(fontSize: 12, color: Colors.green),
-                          ),
-                      ],
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
-        );
-        if (targetDevice == null || !mounted) {
-          return;
-        }
-      }
+      return targetDevice;
     }
 
-    final List<CrossFile> files = [];
-    try {
-      if (defaultTargetPlatform == TargetPlatform.android) {
-        final picked = await android_channel.pickFilesAndroid();
-        if (picked != null) {
-          for (final item in picked) {
-            files.add(await CrossFileConverters.convertFileInfo(item));
-          }
-        }
-      } else {
-        final picked = await openFiles();
-        for (final item in picked) {
-          files.add(await CrossFileConverters.convertXFile(item));
-        }
-      }
-    } on PlatformException catch (e) {
-      if (e.code == 'CANCELED') return;
-      if (mounted) {
-        context.showSnackBar('选择文件失败：${e.message ?? e.code}');
-      }
-      return;
-    } catch (e) {
-      if (mounted) {
-        context.showSnackBar('选择文件失败：$e');
-      }
-      return;
+    if (targetDevice != null) {
+      return targetDevice;
     }
 
-    if (files.isEmpty || !mounted) {
-      return;
+    final peers = allTargets.where((t) => t.device != null).map((t) => t.device!).toList();
+    if (peers.isEmpty) {
+      context.showSnackBar('当前频道暂无在线设备可接收文件');
+      return null;
+    }
+    if (peers.length == 1) {
+      return peers.first;
     }
 
+    final dialogTitle = droppedCount != null ? '选择接收文件的设备（共 $droppedCount 项）' : '选择接收文件的设备';
+    return showDialog<Device>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: Text(dialogTitle),
+        children: peers
+            .map(
+              (peer) => SimpleDialogOption(
+                onPressed: () => Navigator.of(dialogContext).pop(peer),
+                child: Row(
+                  children: [
+                    Icon(peer.ip != null ? Icons.wifi : Icons.public, size: 18),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(peer.alias)),
+                    if (peer.ip != null)
+                      const Text(
+                        '同局域网直连',
+                        style: TextStyle(fontSize: 12, color: Colors.green),
+                      ),
+                  ],
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+  }
+
+  Future<void> _sendFilesToTarget(_ChatRoom room, Device targetDevice, List<CrossFile> files) async {
     if (room.isLan) {
       await ref
           .notifier(sendProvider)
@@ -558,6 +692,47 @@ class _ChatTabState extends State<ChatTab> with Refena {
             background: false,
           );
     }
+  }
+
+  Future<void> _pickAndSendFiles(_ChatRoom room, _PeerTarget? selectedTarget, List<_PeerTarget> allTargets) async {
+    final targetDevice = await _resolveFileTargetDevice(room, selectedTarget, allTargets);
+    if (targetDevice == null || !mounted) {
+      return;
+    }
+
+    final List<CrossFile> files = [];
+    try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final picked = await android_channel.pickFilesAndroid();
+        if (picked != null) {
+          for (final item in picked) {
+            files.add(await CrossFileConverters.convertFileInfo(item));
+          }
+        }
+      } else {
+        final picked = await openFiles();
+        for (final item in picked) {
+          files.add(await CrossFileConverters.convertXFile(item));
+        }
+      }
+    } on PlatformException catch (e) {
+      if (e.code == 'CANCELED') return;
+      if (mounted) {
+        context.showSnackBar('选择文件失败：${e.message ?? e.code}');
+      }
+      return;
+    } catch (e) {
+      if (mounted) {
+        context.showSnackBar('选择文件失败：$e');
+      }
+      return;
+    }
+
+    if (files.isEmpty || !mounted) {
+      return;
+    }
+
+    await _sendFilesToTarget(room, targetDevice, files);
   }
 
   Future<void> _copyMessage(ChannelTextMessage msg) async {
@@ -986,9 +1161,11 @@ class _ChatTabState extends State<ChatTab> with Refena {
                         Text(
                           room.isLan
                               ? '发送纯文本走 LocalSend v2 协议，兼容原版接收端；\n若对方未开启快速保存，对方会弹出确认框。'
+                                    '${checkPlatform([TargetPlatform.android, TargetPlatform.iOS]) ? '' : '\n也可直接将文件拖入聊天窗口发送。'}'
                               : room.isPersonal
                               ? '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n点击右上角「剪贴板同步」可配置切回自动同步、定时监听或手动推送，\n剪贴板同步静默生效，不会在聊天框重复显示。'
-                              : '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n也可点击左下角回形针直接发送文件。',
+                                    '${checkPlatform([TargetPlatform.android, TargetPlatform.iOS]) ? '' : '\n也可直接将文件拖入聊天窗口发送。'}'
+                              : '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n也可点击左下角回形针${checkPlatform([TargetPlatform.android, TargetPlatform.iOS]) ? '' : '或直接将文件拖入聊天窗口'}发送文件。',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant, height: 1.5),
                         ),
