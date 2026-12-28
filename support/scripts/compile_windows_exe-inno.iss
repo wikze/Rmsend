@@ -12,7 +12,7 @@
 #endif
 
 #define MyAppName "Rmsend"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "Tien Nam Do"
 #define MyAppURL "https://localsend.org"
 #define MyAppExeName "rmsend_app.exe"

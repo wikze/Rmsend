@@ -1,7 +1,7 @@
 # Rmsend
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v2.0.0-teal.svg)](app/assets/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v2.0.1-teal.svg)](app/assets/CHANGELOG.md)
 [![Build](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml/badge.svg)](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml)
 [![Based on LocalSend](https://img.shields.io/badge/Based_on-LocalSend_v1.19.2-orange.svg)](https://github.com/localsend/localsend)
 
@@ -73,7 +73,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `app/` | Flutter 客户端（`localsend_app`，版本 `2.0.0+70`）：UI、Refena 状态管理、平台通道与持久化 |
+| `app/` | Flutter 客户端（`localsend_app`，版本 `2.0.1+71`）：UI、Refena 状态管理、平台通道与持久化 |
 | `packages/localsend_isolates/` | Dart isolate 网络层与 `flutter_rust_bridge`（FRB）Rust 插件绑定 |
 | `packages/core/` | Rust 核心协议 crate（`localsend`）：HTTP v2、mTLS、组播、WebRTC、频道端到端加密 |
 | `server/` | 自建 WebSocket 信令服务（Axum `/v1/ws`），含多频道鉴权、密文转发与内存离线队列 |
