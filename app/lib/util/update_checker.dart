@@ -17,8 +17,121 @@ import 'package:refena_flutter/refena_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const String rmsendGitHubRepo = 'wikze/Rmsend';
+const String rmsendGiteeMirrorRepo = 'wikze/Rmsend';
 const String rmsendLatestReleaseApiUrl = 'https://api.github.com/repos/$rmsendGitHubRepo/releases/latest';
 const String rmsendReleasesPageUrl = 'https://github.com/$rmsendGitHubRepo/releases';
+const String rmsendLatestReleaseWebUrl = 'https://github.com/$rmsendGitHubRepo/releases/latest';
+const String rmsendReleaseDownloadBaseUrl = 'https://github.com/$rmsendGitHubRepo/releases/download';
+const String rmsendRawPubspecUrl = 'https://raw.githubusercontent.com/$rmsendGitHubRepo/main/app/pubspec.yaml';
+const String rmsendRawChangelogUrl = 'https://raw.githubusercontent.com/$rmsendGitHubRepo/main/app/assets/CHANGELOG.md';
+const String rmsendJsDelivrPubspecUrl = 'https://cdn.jsdelivr.net/gh/$rmsendGitHubRepo@main/app/pubspec.yaml';
+const String rmsendJsDelivrChangelogUrl = 'https://cdn.jsdelivr.net/gh/$rmsendGitHubRepo@main/app/assets/CHANGELOG.md';
+const List<String> defaultChinaMirrorPrefixes = [
+  'https://gh-proxy.com/',
+  'https://hk.gh-proxy.com/',
+  'https://ghproxy.net/',
+];
+
+/// Download source for in-app update checks and installer downloads.
+enum UpdateDownloadSource {
+  github('github', 'GitHub'),
+  chinaMirror('china_mirror', '国内镜像'),
+  custom('custom', '自定义')
+  ;
+
+  const UpdateDownloadSource(this.storageKey, this.label);
+
+  final String storageKey;
+  final String label;
+
+  static UpdateDownloadSource fromStorageKey(String? raw) {
+    for (final value in values) {
+      if (value.storageKey == raw) {
+        return value;
+      }
+    }
+    return UpdateDownloadSource.github;
+  }
+}
+
+/// Applies a GitHub reverse-proxy prefix (e.g. `https://gh-proxy.com/`) to [originalUrl].
+String applyMirrorPrefix(String originalUrl, String mirrorPrefix) {
+  var prefix = mirrorPrefix.trim();
+  if (prefix.isEmpty) {
+    return originalUrl;
+  }
+  if (!prefix.startsWith('http://') && !prefix.startsWith('https://')) {
+    prefix = 'https://$prefix';
+  }
+  if (!prefix.endsWith('/')) {
+    prefix = '$prefix/';
+  }
+  if (originalUrl.startsWith(prefix)) {
+    return originalUrl;
+  }
+  return '$prefix$originalUrl';
+}
+
+/// Classifies a custom mirror input as a Gitee repo, GitCode repo, proxy prefix, or invalid string.
+({String kind, String normalized}) classifyCustomMirror(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) {
+    return (kind: 'invalid', normalized: '');
+  }
+  final withScheme = trimmed.startsWith('http://') || trimmed.startsWith('https://') ? trimmed : 'https://$trimmed';
+  final uri = Uri.tryParse(withScheme);
+  if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+    return (kind: 'invalid', normalized: '');
+  }
+
+  final host = uri.host.toLowerCase();
+  if (host == 'gitee.com' || host == 'www.gitee.com' || host == 'gitcode.com' || host == 'www.gitcode.com') {
+    final segments = uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
+    if (segments.length >= 2) {
+      final owner = segments[0].trim();
+      final repo = segments[1].trim().replaceFirst(RegExp(r'\.git$', caseSensitive: false), '');
+      if (owner.isNotEmpty && repo.isNotEmpty) {
+        final kind = host.contains('gitee') ? 'gitee' : 'gitcode';
+        return (kind: kind, normalized: '$owner/$repo');
+      }
+    }
+    return (kind: 'invalid', normalized: '');
+  }
+
+  final normalized = withScheme.endsWith('/') ? withScheme : '$withScheme/';
+  return (kind: 'prefix', normalized: normalized);
+}
+
+/// Extracts the `X.Y.Z` semantic version from `app/pubspec.yaml` content.
+String? parsePubspecVersion(String pubspecContent) {
+  final match = RegExp(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)', multiLine: true).firstMatch(pubspecContent);
+  return match?.group(1);
+}
+
+/// Extracts the changelog section body for [version] (with or without leading `v`).
+String extractChangelogSection(String changelogContent, String version) {
+  final target = version.trim().replaceFirst(RegExp(r'^[vV]'), '');
+  if (target.isEmpty) {
+    return '';
+  }
+  final lines = const LineSplitter().convert(changelogContent);
+  final headerPattern = RegExp(r'^##\s+v?' + RegExp.escape(target) + r'(?:\s|\(|$)');
+  var inSection = false;
+  final collected = <String>[];
+  for (final line in lines) {
+    if (!inSection) {
+      if (headerPattern.hasMatch(line.trim())) {
+        inSection = true;
+      }
+      continue;
+    }
+    if (line.trimLeft().startsWith('## ')) {
+      break;
+    }
+    collected.add(line);
+  }
+  return collected.join('\n').trim();
+}
 
 class RmsendReleaseAsset {
   final String name;
@@ -47,6 +160,7 @@ class RmsendReleaseInfo {
   final String htmlUrl;
   final DateTime? publishedAt;
   final List<RmsendReleaseAsset> assets;
+  final String? sourceLabel;
 
   const RmsendReleaseInfo({
     required this.tagName,
@@ -55,9 +169,25 @@ class RmsendReleaseInfo {
     required this.htmlUrl,
     required this.publishedAt,
     required this.assets,
+    this.sourceLabel,
   });
 
-  factory RmsendReleaseInfo.fromJson(Map<String, dynamic> json) {
+  RmsendReleaseInfo copyWith({
+    List<RmsendReleaseAsset>? assets,
+    String? sourceLabel,
+  }) {
+    return RmsendReleaseInfo(
+      tagName: tagName,
+      name: name,
+      body: body,
+      htmlUrl: htmlUrl,
+      publishedAt: publishedAt,
+      assets: assets ?? this.assets,
+      sourceLabel: sourceLabel ?? this.sourceLabel,
+    );
+  }
+
+  factory RmsendReleaseInfo.fromJson(Map<String, dynamic> json, {String? sourceLabel}) {
     final rawAssets = json['assets'] as List<dynamic>? ?? const [];
     final publishedRaw = json['published_at'] as String?;
     return RmsendReleaseInfo(
@@ -67,6 +197,7 @@ class RmsendReleaseInfo {
       htmlUrl: json['html_url'] as String? ?? rmsendReleasesPageUrl,
       publishedAt: publishedRaw != null ? DateTime.tryParse(publishedRaw) : null,
       assets: rawAssets.whereType<Map<String, dynamic>>().map(RmsendReleaseAsset.fromJson).toList(),
+      sourceLabel: sourceLabel,
     );
   }
 }
@@ -217,12 +348,422 @@ class _DigestSink implements Sink<Digest> {
   void close() {}
 }
 
-/// Queries GitHub Releases API for the latest published Rmsend release.
-Future<UpdateCheckResult> checkLatestGitHubRelease({
+/// Extracts the release tag from a GitHub `/releases/latest` redirect Location header or URL.
+/// Returns `null` when no `/releases/tag/<tag>` segment is present (e.g. `/releases`).
+String? parseTagFromReleaseRedirectUrl(String locationOrUrl) {
+  final trimmed = locationOrUrl.trim();
+  if (trimmed.isEmpty) {
+    return null;
+  }
+  final uri = Uri.tryParse(trimmed);
+  final path = uri?.path ?? trimmed.split('?').first.split('#').first;
+  final segments = path.split('/').where((s) => s.isNotEmpty).toList();
+  for (var i = 0; i + 2 < segments.length; i++) {
+    if (segments[i] == 'releases' && segments[i + 1] == 'tag') {
+      final rawTag = segments[i + 2].trim();
+      if (rawTag.isEmpty) {
+        return null;
+      }
+      try {
+        return Uri.decodeComponent(rawTag);
+      } catch (_) {
+        return rawTag;
+      }
+    }
+  }
+  return null;
+}
+
+/// Builds downloadable release assets for [tagName] without calling the GitHub REST API.
+/// When [sha256SumsContent] is provided, original filename casing is preserved and
+/// `SHA256SUMS.txt` is appended so checksum verification continues to work.
+List<RmsendReleaseAsset> buildFallbackAssetsForTag(
+  String tagName, {
+  String? sha256SumsContent,
+  String downloadBaseUrl = rmsendReleaseDownloadBaseUrl,
+}) {
+  final normalizedBase = downloadBaseUrl.replaceAll(RegExp(r'/+$'), '');
+  final encodedTag = Uri.encodeComponent(tagName);
+  String buildUrl(String name) => '$normalizedBase/$encodedTag/${Uri.encodeComponent(name)}';
+
+  final assets = <RmsendReleaseAsset>[];
+  final seenLower = <String>{};
+  void addAsset(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      return;
+    }
+    if (seenLower.add(trimmed.toLowerCase())) {
+      assets.add(
+        RmsendReleaseAsset(
+          name: trimmed,
+          downloadUrl: buildUrl(trimmed),
+          size: 0,
+        ),
+      );
+    }
+  }
+
+  if (sha256SumsContent != null && sha256SumsContent.trim().isNotEmpty) {
+    for (final rawLine in const LineSplitter().convert(sha256SumsContent)) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) {
+        continue;
+      }
+      final match = RegExp(r'^([a-fA-F0-9]{64})\s+[*]?(.+)$').firstMatch(line);
+      if (match == null) {
+        continue;
+      }
+      final originalName = p.basename(match.group(2)!.trim().replaceAll('\\', '/'));
+      addAsset(originalName);
+    }
+    if (assets.isNotEmpty) {
+      addAsset('SHA256SUMS.txt');
+      return assets;
+    }
+  }
+
+  final ver = tagName.replaceFirst(RegExp(r'^[vV]'), '');
+  addAsset('Rmsend-$ver-windows-x64-setup.exe');
+  addAsset('Rmsend-$ver-windows-x64-portable.zip');
+  addAsset('Rmsend-$ver-android-arm64.apk');
+  return assets;
+}
+
+Future<UpdateCheckResult?> _checkLatestReleaseViaWebRedirect({
+  required HttpClient client,
   required String currentVersion,
-  String apiUrl = rmsendLatestReleaseApiUrl,
+  required String webLatestUrl,
+  required String downloadBaseUrl,
 }) async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+  try {
+    final webUri = Uri.parse(webLatestUrl);
+    final req = await client.getUrl(webUri).timeout(const Duration(seconds: 15));
+    req.followRedirects = false;
+    req.headers.set(HttpHeaders.userAgentHeader, 'Rmsend/$currentVersion');
+    final resp = await req.close().timeout(const Duration(seconds: 15));
+    final location = resp.headers.value(HttpHeaders.locationHeader);
+    await resp.drain<void>().timeout(const Duration(seconds: 10));
+
+    final isRedirect = resp.statusCode == 301 || resp.statusCode == 302 || resp.statusCode == 303 || resp.statusCode == 307 || resp.statusCode == 308;
+    if (!isRedirect || location == null || location.isEmpty) {
+      return null;
+    }
+
+    final resolvedUri = webUri.resolve(location);
+    final tagName = parseTagFromReleaseRedirectUrl(resolvedUri.toString());
+    if (tagName == null) {
+      final path = resolvedUri.path.replaceAll(RegExp(r'/+$'), '');
+      if (path.endsWith('/releases')) {
+        return UpdateCheckResult(
+          status: UpdateCheckStatus.noReleaseYet,
+          currentVersion: currentVersion,
+        );
+      }
+      return null;
+    }
+
+    String? sha256SumsContent;
+    try {
+      final normalizedBase = downloadBaseUrl.replaceAll(RegExp(r'/+$'), '');
+      final sumsUri = Uri.parse('$normalizedBase/${Uri.encodeComponent(tagName)}/SHA256SUMS.txt');
+      final sumsReq = await client.getUrl(sumsUri).timeout(const Duration(seconds: 10));
+      sumsReq.headers.set(HttpHeaders.userAgentHeader, 'Rmsend/$currentVersion');
+      final sumsResp = await sumsReq.close().timeout(const Duration(seconds: 10));
+      if (sumsResp.statusCode == 200) {
+        sha256SumsContent = await sumsResp.transform(utf8.decoder).join().timeout(const Duration(seconds: 10));
+      } else {
+        await sumsResp.drain<void>().timeout(const Duration(seconds: 5));
+      }
+    } catch (_) {}
+
+    final release = RmsendReleaseInfo(
+      tagName: tagName,
+      name: tagName,
+      body: '',
+      htmlUrl: resolvedUri.toString(),
+      publishedAt: null,
+      assets: buildFallbackAssetsForTag(
+        tagName,
+        sha256SumsContent: sha256SumsContent,
+        downloadBaseUrl: downloadBaseUrl,
+      ),
+    );
+    final hasUpdate = isNewerVersion(release.tagName, currentVersion);
+    return UpdateCheckResult(
+      status: hasUpdate ? UpdateCheckStatus.updateAvailable : UpdateCheckStatus.upToDate,
+      currentVersion: currentVersion,
+      release: release,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<String?> _fetchTextOrNull(
+  HttpClient client,
+  String url, {
+  required String userAgent,
+  Duration timeout = const Duration(seconds: 10),
+}) async {
+  try {
+    final req = await client.getUrl(Uri.parse(url)).timeout(timeout);
+    req.headers.set(HttpHeaders.userAgentHeader, userAgent);
+    final resp = await req.close().timeout(timeout);
+    if (resp.statusCode == 200) {
+      return await resp.transform(utf8.decoder).join().timeout(timeout);
+    }
+    await resp.drain<void>().timeout(const Duration(seconds: 5));
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<UpdateCheckResult> _checkLatestReleaseViaMirrorPrefixes({
+  required HttpClient client,
+  required String currentVersion,
+  required List<String> prefixes,
+  required String labelPrefix,
+  required String apiUrl,
+  required String webLatestUrl,
+  required String downloadBaseUrl,
+  required String rawPubspecUrl,
+  required String rawChangelogUrl,
+  required String jsDelivrPubspecUrl,
+  required String jsDelivrChangelogUrl,
+}) async {
+  final userAgent = 'Rmsend/$currentVersion';
+  final normalizedPrefixes = prefixes.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+  if (normalizedPrefixes.isEmpty) {
+    return UpdateCheckResult(
+      status: UpdateCheckStatus.error,
+      currentVersion: currentVersion,
+      errorMessage: '未配置有效的镜像前缀。',
+    );
+  }
+
+  // 1) Resolve latest candidate version via mirrored pubspec.yaml / jsDelivr (no GitHub API needed).
+  String? candidateVersion;
+  final pubspecUrls = <String>[
+    for (final prefix in normalizedPrefixes) applyMirrorPrefix(rawPubspecUrl, prefix),
+    jsDelivrPubspecUrl,
+  ];
+  for (final pubspecUrl in pubspecUrls) {
+    final content = await _fetchTextOrNull(client, pubspecUrl, userAgent: userAgent, timeout: const Duration(seconds: 8));
+    if (content == null) {
+      continue;
+    }
+    final parsed = parsePubspecVersion(content);
+    if (parsed != null) {
+      candidateVersion = parsed;
+      break;
+    }
+  }
+
+  // 2) Verify the release exists on each mirror by fetching SHA256SUMS.txt.
+  if (candidateVersion != null) {
+    final tagName = 'v$candidateVersion';
+    for (final prefix in normalizedPrefixes) {
+      final mirroredDownloadBase = applyMirrorPrefix(downloadBaseUrl, prefix);
+      final sumsUrl = '${mirroredDownloadBase.replaceAll(RegExp(r'/+$'), '')}/${Uri.encodeComponent(tagName)}/SHA256SUMS.txt';
+      final sums = await _fetchTextOrNull(client, sumsUrl, userAgent: userAgent, timeout: const Duration(seconds: 8));
+      if (sums == null || sums.trim().isEmpty) {
+        continue;
+      }
+
+      String body = '';
+      final changelogUrls = <String>[
+        applyMirrorPrefix(rawChangelogUrl, prefix),
+        jsDelivrChangelogUrl,
+      ];
+      for (final changelogUrl in changelogUrls) {
+        final changelog = await _fetchTextOrNull(client, changelogUrl, userAgent: userAgent, timeout: const Duration(seconds: 6));
+        if (changelog != null) {
+          body = extractChangelogSection(changelog, candidateVersion);
+          if (body.isNotEmpty) {
+            break;
+          }
+        }
+      }
+
+      final host = Uri.tryParse(applyMirrorPrefix('https://github.com/', prefix))?.host ?? prefix;
+      final release = RmsendReleaseInfo(
+        tagName: tagName,
+        name: tagName,
+        body: body,
+        htmlUrl: 'https://github.com/$rmsendGitHubRepo/releases/tag/$tagName',
+        publishedAt: null,
+        assets: buildFallbackAssetsForTag(
+          tagName,
+          sha256SumsContent: sums,
+          downloadBaseUrl: mirroredDownloadBase,
+        ),
+        sourceLabel: '$labelPrefix ($host)',
+      );
+      final hasUpdate = isNewerVersion(release.tagName, currentVersion);
+      return UpdateCheckResult(
+        status: hasUpdate ? UpdateCheckStatus.updateAvailable : UpdateCheckStatus.upToDate,
+        currentVersion: currentVersion,
+        release: release,
+      );
+    }
+  }
+
+  // 3) Fallback: if main bumped before CI finished releasing, ask GitHub directly and rewrite asset URLs via mirror.
+  final directResult = await _checkLatestReleaseDirectGitHub(
+    client: client,
+    currentVersion: currentVersion,
+    apiUrl: apiUrl,
+    webLatestUrl: webLatestUrl,
+    downloadBaseUrl: downloadBaseUrl,
+  );
+  if (directResult.release != null &&
+      (directResult.status == UpdateCheckStatus.updateAvailable || directResult.status == UpdateCheckStatus.upToDate)) {
+    final chosenPrefix = normalizedPrefixes.first;
+    final host = Uri.tryParse(applyMirrorPrefix('https://github.com/', chosenPrefix))?.host ?? chosenPrefix;
+    final rewrittenAssets = directResult.release!.assets
+        .map(
+          (a) => RmsendReleaseAsset(
+            name: a.name,
+            downloadUrl: applyMirrorPrefix(a.downloadUrl, chosenPrefix),
+            size: a.size,
+          ),
+        )
+        .toList();
+    return UpdateCheckResult(
+      status: directResult.status,
+      currentVersion: currentVersion,
+      release: directResult.release!.copyWith(
+        assets: rewrittenAssets,
+        sourceLabel: '$labelPrefix ($host)',
+      ),
+    );
+  }
+
+  return UpdateCheckResult(
+    status: UpdateCheckStatus.error,
+    currentVersion: currentVersion,
+    errorMessage: '国内镜像暂时不可用，请重试、切换 GitHub 或在「自定义」中填入其他镜像地址。',
+  );
+}
+
+Future<UpdateCheckResult> _checkLatestReleaseViaGiteeStyleApi({
+  required HttpClient client,
+  required String currentVersion,
+  required String apiBaseUrl,
+  required String ownerRepo,
+  required String platformName,
+  required String webHost,
+}) async {
+  try {
+    final normalizedApi = apiBaseUrl.replaceAll(RegExp(r'/+$'), '');
+    final url = '$normalizedApi/repos/$ownerRepo/releases/latest';
+    final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 15));
+    req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    req.headers.set(HttpHeaders.userAgentHeader, 'Rmsend/$currentVersion');
+    final resp = await req.close().timeout(const Duration(seconds: 20));
+    final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
+
+    if (resp.statusCode == 404) {
+      return UpdateCheckResult(
+        status: UpdateCheckStatus.noReleaseYet,
+        currentVersion: currentVersion,
+      );
+    }
+    if (resp.statusCode != 200) {
+      return UpdateCheckResult(
+        status: UpdateCheckStatus.error,
+        currentVersion: currentVersion,
+        errorMessage: '$platformName API 请求失败（HTTP ${resp.statusCode}）。',
+      );
+    }
+
+    final decoded = jsonDecode(body);
+    if (decoded is! Map<String, dynamic>) {
+      return UpdateCheckResult(
+        status: UpdateCheckStatus.error,
+        currentVersion: currentVersion,
+        errorMessage: '$platformName 返回了无法解析的数据格式。',
+      );
+    }
+
+    final tagName = (decoded['tag_name'] as String? ?? '').trim();
+    if (tagName.isEmpty) {
+      return UpdateCheckResult(
+        status: UpdateCheckStatus.noReleaseYet,
+        currentVersion: currentVersion,
+      );
+    }
+
+    final rawAssets = decoded['assets'] as List<dynamic>? ?? const [];
+    final assets = <RmsendReleaseAsset>[];
+    for (final entry in rawAssets.whereType<Map<String, dynamic>>()) {
+      final rawUrl = (entry['browser_download_url'] as String? ?? entry['download_url'] as String? ?? '').trim();
+      if (rawUrl.isEmpty) {
+        continue;
+      }
+      var name = (entry['name'] as String? ?? '').trim();
+      if (name.isEmpty) {
+        name = p.basename(Uri.tryParse(rawUrl)?.path ?? '');
+      }
+      if (name.isEmpty) {
+        continue;
+      }
+      assets.add(
+        RmsendReleaseAsset(
+          name: name,
+          downloadUrl: rawUrl,
+          size: (entry['size'] as num?)?.toInt() ?? 0,
+        ),
+      );
+    }
+
+    final release = RmsendReleaseInfo(
+      tagName: tagName,
+      name: (decoded['name'] as String? ?? tagName).trim(),
+      body: decoded['body'] as String? ?? '',
+      htmlUrl: (decoded['html_url'] as String? ?? 'https://$webHost/$ownerRepo/releases/tag/$tagName').trim(),
+      publishedAt: decoded['published_at'] != null
+          ? DateTime.tryParse(decoded['published_at'] as String)
+          : (decoded['created_at'] != null ? DateTime.tryParse(decoded['created_at'] as String) : null),
+      assets: assets,
+      sourceLabel: '$platformName ($ownerRepo)',
+    );
+    final hasUpdate = isNewerVersion(release.tagName, currentVersion);
+    return UpdateCheckResult(
+      status: hasUpdate ? UpdateCheckStatus.updateAvailable : UpdateCheckStatus.upToDate,
+      currentVersion: currentVersion,
+      release: release,
+    );
+  } on SocketException {
+    return UpdateCheckResult(
+      status: UpdateCheckStatus.error,
+      currentVersion: currentVersion,
+      errorMessage: '无法连接 $platformName，请检查网络或仓库地址。',
+    );
+  } on TimeoutException {
+    return UpdateCheckResult(
+      status: UpdateCheckStatus.error,
+      currentVersion: currentVersion,
+      errorMessage: '连接 $platformName 超时，请稍后重试。',
+    );
+  } catch (e) {
+    return UpdateCheckResult(
+      status: UpdateCheckStatus.error,
+      currentVersion: currentVersion,
+      errorMessage: '检查 $platformName 更新失败：$e',
+    );
+  }
+}
+
+Future<UpdateCheckResult> _checkLatestReleaseDirectGitHub({
+  required HttpClient client,
+  required String currentVersion,
+  required String apiUrl,
+  required String webLatestUrl,
+  required String downloadBaseUrl,
+}) async {
   try {
     final request = await client.getUrl(Uri.parse(apiUrl)).timeout(const Duration(seconds: 15));
     request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
@@ -239,7 +780,7 @@ Future<UpdateCheckResult> checkLatestGitHubRelease({
           errorMessage: 'GitHub 返回了无法解析的数据格式。',
         );
       }
-      final release = RmsendReleaseInfo.fromJson(decoded);
+      final release = RmsendReleaseInfo.fromJson(decoded, sourceLabel: 'GitHub');
       if (release.tagName.isEmpty) {
         return UpdateCheckResult(
           status: UpdateCheckStatus.noReleaseYet,
@@ -262,10 +803,24 @@ Future<UpdateCheckResult> checkLatestGitHubRelease({
     }
 
     if (response.statusCode == 403 || response.statusCode == 429) {
+      final fallback = await _checkLatestReleaseViaWebRedirect(
+        client: client,
+        currentVersion: currentVersion,
+        webLatestUrl: webLatestUrl,
+        downloadBaseUrl: downloadBaseUrl,
+      );
+      if (fallback != null) {
+        return UpdateCheckResult(
+          status: fallback.status,
+          currentVersion: fallback.currentVersion,
+          release: fallback.release?.copyWith(sourceLabel: 'GitHub 网页直连'),
+          errorMessage: fallback.errorMessage,
+        );
+      }
       return UpdateCheckResult(
         status: UpdateCheckStatus.error,
         currentVersion: currentVersion,
-        errorMessage: 'GitHub API 请求受限（HTTP ${response.statusCode}），请稍后重试或直接打开 Releases 页面。',
+        errorMessage: 'GitHub API 请求受限（HTTP ${response.statusCode}），可切换「国内镜像」或稍后重试。',
       );
     }
 
@@ -278,13 +833,13 @@ Future<UpdateCheckResult> checkLatestGitHubRelease({
     return UpdateCheckResult(
       status: UpdateCheckStatus.error,
       currentVersion: currentVersion,
-      errorMessage: '无法连接 GitHub，请检查网络或代理设置。',
+      errorMessage: '无法连接 GitHub，请切换「国内镜像」或检查网络/代理设置。',
     );
   } on TimeoutException {
     return UpdateCheckResult(
       status: UpdateCheckStatus.error,
       currentVersion: currentVersion,
-      errorMessage: '连接 GitHub 超时，请稍后重试。',
+      errorMessage: '连接 GitHub 超时，可切换「国内镜像」重试。',
     );
   } catch (e) {
     return UpdateCheckResult(
@@ -292,6 +847,110 @@ Future<UpdateCheckResult> checkLatestGitHubRelease({
       currentVersion: currentVersion,
       errorMessage: '检查更新时出错：$e',
     );
+  }
+}
+
+/// Queries the latest published Rmsend release from GitHub, a China mirror prefix list,
+/// or a custom proxy prefix / Gitee / GitCode repository.
+Future<UpdateCheckResult> checkLatestGitHubRelease({
+  required String currentVersion,
+  UpdateDownloadSource source = UpdateDownloadSource.github,
+  String customMirrorUrl = '',
+  List<String> chinaMirrorPrefixes = defaultChinaMirrorPrefixes,
+  String? defaultGiteeMirrorRepo = rmsendGiteeMirrorRepo,
+  String apiUrl = rmsendLatestReleaseApiUrl,
+  String webLatestUrl = rmsendLatestReleaseWebUrl,
+  String downloadBaseUrl = rmsendReleaseDownloadBaseUrl,
+  String rawPubspecUrl = rmsendRawPubspecUrl,
+  String rawChangelogUrl = rmsendRawChangelogUrl,
+  String jsDelivrPubspecUrl = rmsendJsDelivrPubspecUrl,
+  String jsDelivrChangelogUrl = rmsendJsDelivrChangelogUrl,
+  String giteeApiBaseUrl = 'https://gitee.com/api/v5',
+  String gitcodeApiBaseUrl = 'https://api.gitcode.com/api/v5',
+}) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+  try {
+    switch (source) {
+      case UpdateDownloadSource.github:
+        return await _checkLatestReleaseDirectGitHub(
+          client: client,
+          currentVersion: currentVersion,
+          apiUrl: apiUrl,
+          webLatestUrl: webLatestUrl,
+          downloadBaseUrl: downloadBaseUrl,
+        );
+      case UpdateDownloadSource.chinaMirror:
+        final giteeRepo = defaultGiteeMirrorRepo?.trim() ?? '';
+        if (giteeRepo.isNotEmpty) {
+          final giteeResult = await _checkLatestReleaseViaGiteeStyleApi(
+            client: client,
+            currentVersion: currentVersion,
+            apiBaseUrl: giteeApiBaseUrl,
+            ownerRepo: giteeRepo,
+            platformName: 'Gitee',
+            webHost: 'gitee.com',
+          );
+          if ((giteeResult.status == UpdateCheckStatus.updateAvailable || giteeResult.status == UpdateCheckStatus.upToDate) &&
+              (giteeResult.release?.assets.isNotEmpty ?? false)) {
+            return giteeResult;
+          }
+        }
+        return await _checkLatestReleaseViaMirrorPrefixes(
+          client: client,
+          currentVersion: currentVersion,
+          prefixes: chinaMirrorPrefixes,
+          labelPrefix: '国内镜像',
+          apiUrl: apiUrl,
+          webLatestUrl: webLatestUrl,
+          downloadBaseUrl: downloadBaseUrl,
+          rawPubspecUrl: rawPubspecUrl,
+          rawChangelogUrl: rawChangelogUrl,
+          jsDelivrPubspecUrl: jsDelivrPubspecUrl,
+          jsDelivrChangelogUrl: jsDelivrChangelogUrl,
+        );
+      case UpdateDownloadSource.custom:
+        final classified = classifyCustomMirror(customMirrorUrl);
+        switch (classified.kind) {
+          case 'gitee':
+            return await _checkLatestReleaseViaGiteeStyleApi(
+              client: client,
+              currentVersion: currentVersion,
+              apiBaseUrl: giteeApiBaseUrl,
+              ownerRepo: classified.normalized,
+              platformName: 'Gitee',
+              webHost: 'gitee.com',
+            );
+          case 'gitcode':
+            return await _checkLatestReleaseViaGiteeStyleApi(
+              client: client,
+              currentVersion: currentVersion,
+              apiBaseUrl: gitcodeApiBaseUrl,
+              ownerRepo: classified.normalized,
+              platformName: 'GitCode',
+              webHost: 'gitcode.com',
+            );
+          case 'prefix':
+            return await _checkLatestReleaseViaMirrorPrefixes(
+              client: client,
+              currentVersion: currentVersion,
+              prefixes: [classified.normalized],
+              labelPrefix: '自定义镜像',
+              apiUrl: apiUrl,
+              webLatestUrl: webLatestUrl,
+              downloadBaseUrl: downloadBaseUrl,
+              rawPubspecUrl: rawPubspecUrl,
+              rawChangelogUrl: rawChangelogUrl,
+              jsDelivrPubspecUrl: jsDelivrPubspecUrl,
+              jsDelivrChangelogUrl: jsDelivrChangelogUrl,
+            );
+          default:
+            return UpdateCheckResult(
+              status: UpdateCheckStatus.error,
+              currentVersion: currentVersion,
+              errorMessage: '请填入有效的镜像前缀（如 https://gh-proxy.com/）或 Gitee / GitCode 仓库地址。',
+            );
+        }
+    }
   } finally {
     client.close(force: true);
   }
@@ -368,7 +1027,8 @@ Future<void> showUpdateCheckDialog(BuildContext context, Ref ref) async {
     currentVersion = info.version;
   }
 
-  final isPortable = defaultTargetPlatform == TargetPlatform.windows ? !isWindowsInnoInstall() : ref.read(persistenceProvider).isPortableMode();
+  final persistence = ref.read(persistenceProvider);
+  final isPortable = defaultTargetPlatform == TargetPlatform.windows ? !isWindowsInnoInstall() : persistence.isPortableMode();
   if (!context.mounted) {
     return;
   }
@@ -379,6 +1039,7 @@ Future<void> showUpdateCheckDialog(BuildContext context, Ref ref) async {
     builder: (_) => _UpdateCheckDialog(
       currentVersion: currentVersion,
       isPortable: isPortable,
+      persistence: persistence,
     ),
   );
 }
@@ -386,10 +1047,12 @@ Future<void> showUpdateCheckDialog(BuildContext context, Ref ref) async {
 class _UpdateCheckDialog extends StatefulWidget {
   final String currentVersion;
   final bool isPortable;
+  final PersistenceService persistence;
 
   const _UpdateCheckDialog({
     required this.currentVersion,
     required this.isPortable,
+    required this.persistence,
   });
 
   @override
@@ -397,6 +1060,8 @@ class _UpdateCheckDialog extends StatefulWidget {
 }
 
 class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
+  late UpdateDownloadSource _source;
+  late final TextEditingController _customUrlController;
   UpdateCheckResult? _result;
   bool _checking = true;
   bool _downloading = false;
@@ -412,6 +1077,8 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
   @override
   void initState() {
     super.initState();
+    _source = UpdateDownloadSource.fromStorageKey(widget.persistence.getUpdateDownloadSource());
+    _customUrlController = TextEditingController(text: widget.persistence.getCustomUpdateMirrorUrl());
     unawaited(_check());
   }
 
@@ -419,16 +1086,105 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
   void dispose() {
     _cancelled = true;
     _downloadClient?.close(force: true);
+    _customUrlController.dispose();
     super.dispose();
   }
 
+  Future<void> _selectSource(UpdateDownloadSource next) async {
+    if (_downloading || _source == next) {
+      return;
+    }
+    setState(() {
+      _source = next;
+    });
+    await widget.persistence.setUpdateDownloadSource(next.storageKey);
+    if (next != UpdateDownloadSource.custom || _customUrlController.text.trim().isNotEmpty) {
+      await _check();
+    } else if (mounted) {
+      setState(() {
+        _checking = false;
+        _result = UpdateCheckResult(
+          status: UpdateCheckStatus.error,
+          currentVersion: widget.currentVersion,
+          errorMessage: '请填入镜像前缀（如 https://gh-proxy.com/）或 Gitee / GitCode 仓库地址，然后点击「应用」。',
+        );
+      });
+    }
+  }
+
+  Future<void> _applyCustomMirror() async {
+    final trimmed = _customUrlController.text.trim();
+    await widget.persistence.setCustomUpdateMirrorUrl(trimmed);
+    await _check();
+  }
+
+  Widget _buildSourceSelector(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              '下载源：',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+            for (final option in UpdateDownloadSource.values)
+              ChoiceChip(
+                label: Text(option.label),
+                visualDensity: VisualDensity.compact,
+                selected: _source == option,
+                onSelected: _downloading ? null : (_) => unawaited(_selectSource(option)),
+              ),
+          ],
+        ),
+        if (_source == UpdateDownloadSource.custom) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _customUrlController,
+                  enabled: !_downloading,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '镜像前缀或 Gitee/GitCode 仓库地址',
+                    hintStyle: theme.textTheme.bodySmall,
+                    border: const OutlineInputBorder(),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  style: theme.textTheme.bodySmall,
+                  onSubmitted: (_) => unawaited(_applyCustomMirror()),
+                ),
+              ),
+              const SizedBox(width: 6),
+              TextButton(
+                onPressed: _downloading ? null : () => unawaited(_applyCustomMirror()),
+                child: const Text('应用'),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   Future<void> _check() async {
+    final customUrl = _customUrlController.text.trim();
     setState(() {
       _checking = true;
       _statusMessage = null;
       _downloadError = null;
     });
-    final result = await checkLatestGitHubRelease(currentVersion: widget.currentVersion);
+    final result = await checkLatestGitHubRelease(
+      currentVersion: widget.currentVersion,
+      source: _source,
+      customMirrorUrl: customUrl,
+    );
     if (!mounted) {
       return;
     }
@@ -705,16 +1461,27 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
     if (_checking) {
       return AlertDialog(
         title: const Text('检查更新'),
-        content: const Row(
-          children: [
-            SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2.5),
-            ),
-            SizedBox(width: 14),
-            Expanded(child: Text('正在检查 GitHub 最新版本…')),
-          ],
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildSourceSelector(context),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(child: Text('正在从「${_source.label}」检查最新版本…')),
+                ],
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -734,23 +1501,28 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
       case UpdateCheckStatus.noReleaseYet:
         return AlertDialog(
           title: const Text('检查更新'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.info_outline, color: colorScheme.primary),
-                  const SizedBox(width: 8),
-                  const Expanded(child: Text('GitHub 暂未发布正式 Release')),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                '当前版本：v${widget.currentVersion}\n推送 v* 标签后会自动构建并发布安装包。',
-                style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant, height: 1.5),
-              ),
-            ],
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildSourceSelector(context),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Icon(Icons.info_outline, color: colorScheme.primary),
+                    const SizedBox(width: 8),
+                    const Expanded(child: Text('当前源暂未发布正式 Release')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '当前版本：v${widget.currentVersion}\n推送 v* 标签后会自动构建并发布安装包。',
+                  style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant, height: 1.5),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -767,21 +1539,31 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
       case UpdateCheckStatus.error:
         return AlertDialog(
           title: const Text('检查更新'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.error_outline, color: colorScheme.error),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(result.errorMessage ?? '检查更新失败。')),
-                ],
-              ),
-            ],
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildSourceSelector(context),
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.error_outline, color: colorScheme.error),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(result.errorMessage ?? '检查更新失败。')),
+                  ],
+                ),
+              ],
+            ),
           ),
           actions: [
+            if (_source == UpdateDownloadSource.github)
+              TextButton(
+                onPressed: () => unawaited(_selectSource(UpdateDownloadSource.chinaMirror)),
+                child: const Text('改用国内镜像重试'),
+              ),
             TextButton(
               onPressed: () => _openUrl(rmsendReleasesPageUrl),
               child: const Text('打开 Releases'),
@@ -800,25 +1582,31 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
       case UpdateCheckStatus.upToDate:
         return AlertDialog(
           title: const Text('检查更新'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.check_circle_outline, color: colorScheme.primary),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text('已是最新版本（v${widget.currentVersion}）')),
-                ],
-              ),
-              if (result.release != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  'GitHub 最新 Release：${result.release!.tagName}',
-                  style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildSourceSelector(context),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Icon(Icons.check_circle_outline, color: colorScheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('已是最新版本（v${widget.currentVersion}）')),
+                  ],
                 ),
+                if (result.release != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '最新 Release：${result.release!.tagName}'
+                    '${result.release!.sourceLabel != null ? ' · ${result.release!.sourceLabel}' : ''}',
+                    style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
           actions: [
             TextButton(
@@ -848,6 +1636,8 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                _buildSourceSelector(context),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
@@ -859,11 +1649,18 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
                     ),
                     if (asset != null)
                       Text(
-                        '${asset.name} (${_formatBytes(asset.size)})',
+                        asset.size > 0 ? '${asset.name} (${_formatBytes(asset.size)})' : asset.name,
                         style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
                       ),
                   ],
                 ),
+                if (release.sourceLabel != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '当前来源：${release.sourceLabel}',
+                    style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                ],
                 if (release.body.trim().isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text('更新内容', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),

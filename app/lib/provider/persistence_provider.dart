@@ -53,6 +53,8 @@ const _stunServers = 'ls_stun_servers';
 const _channels = 'ls_channels';
 const _webrtcPrivateKey = 'ls_webrtc_private_key';
 const _wanRelayWarnMb = 'ls_wan_relay_warn_mb';
+const _updateDownloadSource = 'ls_update_download_source';
+const _customUpdateMirrorUrl = 'ls_custom_update_mirror_url';
 const _autoClipboardSync = 'ls_auto_clipboard_sync';
 const _syncClipboardOnResume = 'ls_sync_clipboard_on_resume';
 const _autoCopyIncomingClipboard = 'ls_auto_copy_incoming_clipboard';
@@ -296,6 +298,22 @@ class PersistenceService {
 
   Future<void> setWanRelayWarnMb(int mb) async {
     await _prefs.setInt(_wanRelayWarnMb, mb < 0 ? 0 : mb);
+  }
+
+  String getUpdateDownloadSource() {
+    return _prefs.getString(_updateDownloadSource) ?? 'github';
+  }
+
+  Future<void> setUpdateDownloadSource(String source) async {
+    await _prefs.setString(_updateDownloadSource, source);
+  }
+
+  String getCustomUpdateMirrorUrl() {
+    return _prefs.getString(_customUpdateMirrorUrl) ?? '';
+  }
+
+  Future<void> setCustomUpdateMirrorUrl(String url) async {
+    await _prefs.setString(_customUpdateMirrorUrl, url.trim());
   }
 
   bool isAutoClipboardSyncEnabled() {

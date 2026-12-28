@@ -215,3 +215,37 @@ jobs:
             ${{ steps.meta.outputs.image }}:v${{ needs.version.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  mirror_china:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, publish_release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: rmsend-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Mirror code, tags, and release assets to China mirrors
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_USER: ${{ secrets.GITEE_USER }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_REPO: ${{ secrets.GITCODE_REPO }}
+          TAG_NAME: ${{ github.ref_name }}
+          ASSETS_DIR: dist
+        run: bash support/scripts/mirror_release.sh

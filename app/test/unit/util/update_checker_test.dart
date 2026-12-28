@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:localsend_app/util/update_checker.dart';
 import 'package:test/test.dart';
@@ -120,6 +123,296 @@ invalid line here
       expect(script, contains('Copy-Item'));
       expect(script, contains('Start-Process'));
       expect(script, contains('rmsend_app.exe'));
+    });
+  });
+
+  group('GitHub API 403 web redirect fallback', () {
+    test('parseTagFromReleaseRedirectUrl parses tag from absolute and relative URLs', () {
+      expect(parseTagFromReleaseRedirectUrl('https://github.com/wikze/Rmsend/releases/tag/v2.0.3'), 'v2.0.3');
+      expect(parseTagFromReleaseRedirectUrl('/wikze/Rmsend/releases/tag/v2.0.3/'), 'v2.0.3');
+      expect(parseTagFromReleaseRedirectUrl('https://github.com/wikze/Rmsend/releases/tag/v2.0.3-beta%2B1?foo=bar'), 'v2.0.3-beta+1');
+      expect(parseTagFromReleaseRedirectUrl('https://github.com/wikze/Rmsend/releases'), isNull);
+      expect(parseTagFromReleaseRedirectUrl(''), isNull);
+    });
+
+    test('buildFallbackAssetsForTag preserves case from SHA256SUMS.txt and appends checksum asset', () {
+      const hashA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const hashB = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+      const sums =
+          '''
+$hashA  Rmsend-2.0.3-windows-x64-setup.exe
+$hashB *Rmsend-2.0.3-windows-x64-portable.zip
+''';
+      final assets = buildFallbackAssetsForTag(
+        'v2.0.3',
+        sha256SumsContent: sums,
+        downloadBaseUrl: 'https://example.com/releases/download',
+      );
+      expect(assets.map((a) => a.name).toList(), [
+        'Rmsend-2.0.3-windows-x64-setup.exe',
+        'Rmsend-2.0.3-windows-x64-portable.zip',
+        'SHA256SUMS.txt',
+      ]);
+      expect(assets.first.downloadUrl, 'https://example.com/releases/download/v2.0.3/Rmsend-2.0.3-windows-x64-setup.exe');
+    });
+
+    test('buildFallbackAssetsForTag generates default assets when SHA256SUMS.txt is absent', () {
+      final assets = buildFallbackAssetsForTag(
+        'v2.0.3',
+        downloadBaseUrl: 'https://example.com/releases/download',
+      );
+      expect(assets.map((a) => a.name).toList(), [
+        'Rmsend-2.0.3-windows-x64-setup.exe',
+        'Rmsend-2.0.3-windows-x64-portable.zip',
+        'Rmsend-2.0.3-android-arm64.apk',
+      ]);
+    });
+
+    test('checkLatestGitHubRelease falls back to web redirect on HTTP 403', () async {
+      const hashA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const hashB = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      server.listen((req) async {
+        final path = req.uri.path;
+        if (path == '/api/latest') {
+          req.response.statusCode = HttpStatus.forbidden;
+          req.response.write('API rate limit exceeded');
+        } else if (path == '/web/releases/latest') {
+          req.response.statusCode = HttpStatus.found;
+          req.response.headers.set(HttpHeaders.locationHeader, '/wikze/Rmsend/releases/tag/v2.0.3');
+        } else if (path == '/download/v2.0.3/SHA256SUMS.txt') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write(
+            '$hashA  Rmsend-2.0.3-windows-x64-setup.exe\n'
+            '$hashB  Rmsend-2.0.3-windows-x64-portable.zip\n',
+          );
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final base = 'http://${server.address.address}:${server.port}';
+      final result = await checkLatestGitHubRelease(
+        currentVersion: '2.0.2',
+        apiUrl: '$base/api/latest',
+        webLatestUrl: '$base/web/releases/latest',
+        downloadBaseUrl: '$base/download',
+      );
+
+      expect(result.status, UpdateCheckStatus.updateAvailable);
+      expect(result.release?.tagName, 'v2.0.3');
+      final assets = result.release!.assets;
+      expect(selectPlatformAsset(assets, platform: TargetPlatform.windows)?.name, 'Rmsend-2.0.3-windows-x64-setup.exe');
+      expect(selectPlatformAsset(assets, platform: TargetPlatform.windows, isPortable: true)?.name, 'Rmsend-2.0.3-windows-x64-portable.zip');
+      expect(findChecksumAsset(assets, 'Rmsend-2.0.3-windows-x64-setup.exe')?.name, 'SHA256SUMS.txt');
+    });
+  });
+
+  group('Multi-source mirror updater', () {
+    test('applyMirrorPrefix normalizes scheme and trailing slash and avoids double prefix', () {
+      const origin = 'https://github.com/wikze/Rmsend/releases/download/v2.0.3/Rmsend-2.0.3-windows-x64-setup.exe';
+      expect(applyMirrorPrefix(origin, 'gh-proxy.com'), 'https://gh-proxy.com/$origin');
+      expect(applyMirrorPrefix(origin, 'https://gh-proxy.com/'), 'https://gh-proxy.com/$origin');
+      expect(applyMirrorPrefix('https://gh-proxy.com/$origin', 'https://gh-proxy.com/'), 'https://gh-proxy.com/$origin');
+    });
+
+    test('classifyCustomMirror detects gitee, gitcode, proxy prefix, and invalid input', () {
+      expect(classifyCustomMirror('https://gitee.com/wikze/Rmsend.git'), (kind: 'gitee', normalized: 'wikze/Rmsend'));
+      expect(classifyCustomMirror('https://gitcode.com/wikze/Rmsend/releases'), (kind: 'gitcode', normalized: 'wikze/Rmsend'));
+      expect(classifyCustomMirror('https://mirror.example.com'), (kind: 'prefix', normalized: 'https://mirror.example.com/'));
+      expect(classifyCustomMirror('   '), (kind: 'invalid', normalized: ''));
+      expect(classifyCustomMirror('https://gitee.com/onlyowner'), (kind: 'invalid', normalized: ''));
+    });
+
+    test('parsePubspecVersion and extractChangelogSection parse version and notes', () {
+      const pubspec = 'name: localsend_app\nversion: 2.0.4+74\nenvironment:\n';
+      expect(parsePubspecVersion(pubspec), '2.0.4');
+
+      const changelog = '''
+## 2.0.4 (2026-12-29)
+
+Mirror release notes line 1.
+- item A
+
+## 2.0.3 (2026-12-28)
+
+Older notes.
+''';
+      expect(extractChangelogSection(changelog, 'v2.0.4'), 'Mirror release notes line 1.\n- item A');
+      expect(extractChangelogSection(changelog, '2.0.3'), 'Older notes.');
+      expect(extractChangelogSection(changelog, '9.9.9'), '');
+    });
+
+    test('checkLatestGitHubRelease uses mirrored pubspec, SHA256SUMS.txt, and CHANGELOG.md in chinaMirror mode', () async {
+      const hashA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final base = 'http://${server.address.address}:${server.port}';
+      server.listen((req) async {
+        final rawPath = req.uri.toString();
+        if (rawPath.contains('pubspec.yaml')) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write('version: 2.0.4+74\n');
+        } else if (rawPath.contains('/v2.0.4/SHA256SUMS.txt')) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write('$hashA  Rmsend-2.0.4-windows-x64-setup.exe\n');
+        } else if (rawPath.contains('CHANGELOG.md')) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write('## 2.0.4 (2026-12-29)\n\nFast China mirror update.\n\n## 2.0.3\n\nOld.\n');
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final result = await checkLatestGitHubRelease(
+        currentVersion: '2.0.3',
+        source: UpdateDownloadSource.chinaMirror,
+        defaultGiteeMirrorRepo: null,
+        chinaMirrorPrefixes: ['$base/mirror/'],
+        apiUrl: '$base/api/latest',
+        webLatestUrl: '$base/web/releases/latest',
+        downloadBaseUrl: 'https://github.com/wikze/Rmsend/releases/download',
+        rawPubspecUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/pubspec.yaml',
+        rawChangelogUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/assets/CHANGELOG.md',
+        jsDelivrPubspecUrl: '$base/jsdelivr/pubspec.yaml',
+        jsDelivrChangelogUrl: '$base/jsdelivr/CHANGELOG.md',
+      );
+
+      expect(result.status, UpdateCheckStatus.updateAvailable);
+      expect(result.release?.tagName, 'v2.0.4');
+      expect(result.release?.body, 'Fast China mirror update.');
+      expect(result.release?.sourceLabel, contains('国内镜像'));
+      expect(
+        result.release?.assets.first.downloadUrl,
+        '$base/mirror/https://github.com/wikze/Rmsend/releases/download/v2.0.4/Rmsend-2.0.4-windows-x64-setup.exe',
+      );
+    });
+
+    test('checkLatestGitHubRelease supports custom Gitee mirror API', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final base = 'http://${server.address.address}:${server.port}';
+      server.listen((req) async {
+        if (req.uri.path == '/api/v5/repos/wikze/Rmsend/releases/latest') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(
+            jsonEncode({
+              'tag_name': 'v2.0.5',
+              'name': 'Rmsend v2.0.5',
+              'body': 'Gitee release body',
+              'html_url': 'https://gitee.com/wikze/Rmsend/releases/tag/v2.0.5',
+              'assets': [
+                {
+                  'name': 'Rmsend-2.0.5-windows-x64-setup.exe',
+                  'browser_download_url': 'https://gitee.com/wikze/Rmsend/releases/download/v2.0.5/Rmsend-2.0.5-windows-x64-setup.exe',
+                  'size': 12345,
+                },
+              ],
+            }),
+          );
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final result = await checkLatestGitHubRelease(
+        currentVersion: '2.0.3',
+        source: UpdateDownloadSource.custom,
+        customMirrorUrl: 'https://gitee.com/wikze/Rmsend',
+        giteeApiBaseUrl: '$base/api/v5',
+      );
+
+      expect(result.status, UpdateCheckStatus.updateAvailable);
+      expect(result.release?.tagName, 'v2.0.5');
+      expect(result.release?.body, 'Gitee release body');
+      expect(result.release?.sourceLabel, 'Gitee (wikze/Rmsend)');
+      expect(selectPlatformAsset(result.release!.assets, platform: TargetPlatform.windows)?.name, 'Rmsend-2.0.5-windows-x64-setup.exe');
+    });
+
+    test('chinaMirror prefers default Gitee repo when available and falls back to mirror prefix on 404', () async {
+      const hashA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      var giteeAvailable = true;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final base = 'http://${server.address.address}:${server.port}';
+      server.listen((req) async {
+        final rawPath = req.uri.toString();
+        if (req.uri.path == '/api/v5/repos/wikze/Rmsend/releases/latest') {
+          if (giteeAvailable) {
+            req.response.statusCode = HttpStatus.ok;
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'tag_name': 'v2.0.6',
+                'name': 'Rmsend v2.0.6',
+                'body': 'From Gitee',
+                'assets': [
+                  {
+                    'name': 'Rmsend-2.0.6-windows-x64-setup.exe',
+                    'browser_download_url': '$base/gitee/Rmsend-2.0.6-windows-x64-setup.exe',
+                    'size': 2048,
+                  },
+                ],
+              }),
+            );
+          } else {
+            req.response.statusCode = HttpStatus.notFound;
+          }
+        } else if (rawPath.contains('pubspec.yaml')) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write('version: 2.0.6+76\n');
+        } else if (rawPath.contains('/v2.0.6/SHA256SUMS.txt')) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write('$hashA  Rmsend-2.0.6-windows-x64-setup.exe\n');
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final fromGitee = await checkLatestGitHubRelease(
+        currentVersion: '2.0.3',
+        source: UpdateDownloadSource.chinaMirror,
+        defaultGiteeMirrorRepo: 'wikze/Rmsend',
+        giteeApiBaseUrl: '$base/api/v5',
+        chinaMirrorPrefixes: ['$base/mirror/'],
+        apiUrl: '$base/api/latest',
+        webLatestUrl: '$base/web/releases/latest',
+        downloadBaseUrl: 'https://github.com/wikze/Rmsend/releases/download',
+        rawPubspecUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/pubspec.yaml',
+        rawChangelogUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/assets/CHANGELOG.md',
+        jsDelivrPubspecUrl: '$base/jsdelivr/pubspec.yaml',
+        jsDelivrChangelogUrl: '$base/jsdelivr/CHANGELOG.md',
+      );
+      expect(fromGitee.status, UpdateCheckStatus.updateAvailable);
+      expect(fromGitee.release?.sourceLabel, 'Gitee (wikze/Rmsend)');
+
+      giteeAvailable = false;
+      final fromPrefix = await checkLatestGitHubRelease(
+        currentVersion: '2.0.3',
+        source: UpdateDownloadSource.chinaMirror,
+        defaultGiteeMirrorRepo: 'wikze/Rmsend',
+        giteeApiBaseUrl: '$base/api/v5',
+        chinaMirrorPrefixes: ['$base/mirror/'],
+        apiUrl: '$base/api/latest',
+        webLatestUrl: '$base/web/releases/latest',
+        downloadBaseUrl: 'https://github.com/wikze/Rmsend/releases/download',
+        rawPubspecUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/pubspec.yaml',
+        rawChangelogUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/assets/CHANGELOG.md',
+        jsDelivrPubspecUrl: '$base/jsdelivr/pubspec.yaml',
+        jsDelivrChangelogUrl: '$base/jsdelivr/CHANGELOG.md',
+      );
+      expect(fromPrefix.status, UpdateCheckStatus.updateAvailable);
+      expect(fromPrefix.release?.sourceLabel, contains('国内镜像'));
     });
   });
 }

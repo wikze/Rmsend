@@ -1,0 +1,41 @@
+name: Mirror to China (Gitee / GitCode)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag to mirror assets for (e.g. v2.0.3)"
+        required: false
+        default: ""
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download release assets (if tag specified)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ inputs.tag }}" --dir dist
+
+      - name: Mirror repository and optional release assets
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_USER: ${{ secrets.GITEE_USER }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_REPO: ${{ secrets.GITCODE_REPO }}
+          TAG_NAME: ${{ inputs.tag }}
+          ASSETS_DIR: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && 'dist' || '' }}
+        run: bash support/scripts/mirror_release.sh
