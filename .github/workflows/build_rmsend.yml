@@ -1,0 +1,217 @@
+name: Build Rmsend
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+env:
+  FLUTTER_VERSION: "3.41.9"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.get_version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: get_version
+        run: |
+          VERSION=$(sed -n 's/^version: \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' app/pubspec.yaml)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build_windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Fix long file paths
+        run: git config --system core.longpaths true
+
+      - uses: actions/checkout@v6
+
+      - name: Install unzip
+        run: choco install unzip --no-progress -y
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: "stable"
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build Windows Release
+        working-directory: app
+        run: flutter build windows --release
+
+      - name: Package Portable ZIP and Inno Installer
+        run: |
+          $ver = "${{ needs.version.outputs.version }}"
+          $payload = "${{ runner.temp }}\rmsend-inno"
+          $out = "${{ runner.temp }}\rmsend-out"
+          New-Item -ItemType Directory -Force -Path $payload, $out | Out-Null
+          Copy-Item -Path "app\build\windows\x64\runner\Release\*" -Destination $payload -Recurse
+          Copy-Item -Path "support\build\windows\x64\*" -Destination $payload -Recurse
+          Copy-Item -Path "app\assets\packaging\logo.ico" -Destination $payload
+
+          Compress-Archive -Path "$payload\*" -DestinationPath "$out\Rmsend-$ver-windows-x64-portable.zip" -Force
+
+          iscc /DSkipSignTool /DSkipMsixHelper "/DPayloadDir=$payload" "/DResultDir=$out" support\scripts\compile_windows_exe-inno.iss
+          Rename-Item -Path "$out\rmsend.exe" -NewName "Rmsend-$ver-windows-x64-setup.exe"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: rmsend-windows-x64
+          path: |
+            ${{ runner.temp }}\rmsend-out\Rmsend-${{ needs.version.outputs.version }}-windows-x64-portable.zip
+            ${{ runner.temp }}\rmsend-out\Rmsend-${{ needs.version.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+
+  build_android:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: "stable"
+
+      - name: Setup Rust (arm64 Android target)
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add aarch64-linux-android
+
+      - name: Dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEY_STORE: ${{ secrets.ANDROID_KEY_STORE }}
+          ANDROID_KEY_PROPERTIES: ${{ secrets.ANDROID_KEY_PROPERTIES }}
+        run: |
+          if [ -n "$ANDROID_KEY_STORE" ] && [ -n "$ANDROID_KEY_PROPERTIES" ]; then
+            echo "$ANDROID_KEY_STORE" | base64 -d > app/android/rmsend-release.jks
+            echo "$ANDROID_KEY_PROPERTIES" | base64 -d > app/android/key.properties
+            echo "Android release signing configured."
+          else
+            echo "Android signing secrets not set; falling back to debug signing."
+          fi
+
+      - name: Build Android arm64 Release APK
+        working-directory: app
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp app/build/app/outputs/flutter-apk/app-release.apk "dist/Rmsend-${{ needs.version.outputs.version }}-android-arm64.apk"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: rmsend-android-arm64
+          path: dist/Rmsend-${{ needs.version.outputs.version }}-android-arm64.apk
+          if-no-files-found: error
+
+  build_server_linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Rust
+        run: rustup toolchain install --profile minimal
+
+      - name: Build Linux x64 Server Binary
+        run: |
+          cargo build --release --package server
+          mkdir -p dist
+          cp target/release/server dist/rmsend-server-linux-x64
+
+      - name: Upload Server Binary
+        uses: actions/upload-artifact@v6
+        with:
+          name: rmsend-server-linux-x64
+          path: dist/rmsend-server-linux-x64
+          if-no-files-found: error
+
+  publish_release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, build_windows, build_android, build_server_linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: rmsend-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+
+      - name: List release assets
+        run: ls -lh dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  publish_server_image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${OWNER}/rmsend-server" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:v${{ needs.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
