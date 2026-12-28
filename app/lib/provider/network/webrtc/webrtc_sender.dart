@@ -57,6 +57,27 @@ String formatWebRtcTransferStats({
   return '$base · $speedText · ${formatWebRtcEta(etaSeconds)}';
 }
 
+/// Quickly probes whether [device]'s cached LAN IP:port is currently reachable
+/// via TCP so dual-homed (LAN + signaling) transfers fall back to WebRTC/MQTT
+/// instead of failing with `No route to host` when switching to 5G or hotspots.
+Future<bool> isDeviceLanReachable(
+  Device device, {
+  Duration timeout = const Duration(milliseconds: 800),
+}) async {
+  final ip = device.ip;
+  if (ip == null || ip.isEmpty || device.port <= 0) {
+    return false;
+  }
+  try {
+    final host = InternetAddress.tryParse(ip) ?? ip;
+    final socket = await Socket.connect(host, device.port, timeout: timeout);
+    socket.destroy();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Sends [files] to a remote [target] discovered on a signaling channel using WebRTC.
 Future<void> sendFilesViaWebRTC({
   required BuildContext context,

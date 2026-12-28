@@ -131,6 +131,8 @@ class ClipboardSyncSettingsContent extends StatelessWidget {
             return a.alias.compareTo(b.alias);
           });
 
+        final isMobile = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+
         return Padding(
           padding: padding,
           child: Column(
@@ -149,33 +151,34 @@ class ClipboardSyncSettingsContent extends StatelessWidget {
               const SizedBox(height: 6),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text('打开 / 切回应用时自动同步', style: titleStyle),
-                subtitle: Text('推荐小米/安卓：零后台耗电，切回前台自动检查并推送至私人频道与信任设备', style: subtitleStyle),
-                value: syncOnResume,
-                onChanged: (v) async {
-                  await ref.notifier(syncClipboardOnResumeProvider).setEnabled(v);
-                },
-              ),
-              Divider(height: 1, color: dividerColor),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('持续定时监听剪贴板（每 1.2 秒）', style: titleStyle),
-                subtitle: Text('默认关闭（关闭时不运行任何定时器）；开启后实时推送至私人频道与信任设备', style: subtitleStyle),
-                value: msgState.autoClipboardSyncEnabled,
-                onChanged: (v) async {
-                  await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoClipboardSyncAction(v));
-                },
-              ),
-              Divider(height: 1, color: dividerColor),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
                 title: Text('自动写入收到的剪贴板', style: titleStyle),
-                subtitle: Text('收到私人频道或已信任局域网设备的剪贴板时自动写入系统剪贴板 / 输入法', style: subtitleStyle),
+                subtitle: Text('收到私人频道或已信任设备的剪贴板时自动写入本机', style: subtitleStyle),
                 value: msgState.autoCopyIncomingClipboard,
                 onChanged: (v) async {
                   await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoCopyIncomingClipboardAction(v));
                 },
               ),
+              Divider(height: 1, color: dividerColor),
+              if (isMobile)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('打开 / 切回应用时自动同步', style: titleStyle),
+                  subtitle: Text('推荐手机端：零后台耗电，切回前台自动推送', style: subtitleStyle),
+                  value: syncOnResume,
+                  onChanged: (v) async {
+                    await ref.notifier(syncClipboardOnResumeProvider).setEnabled(v);
+                  },
+                )
+              else
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('实时监听本机剪贴板（每 1.2 秒）', style: titleStyle),
+                  subtitle: Text('推荐电脑端：复制后自动推送至私人频道与信任设备', style: subtitleStyle),
+                  value: msgState.autoClipboardSyncEnabled,
+                  onChanged: (v) async {
+                    await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoClipboardSyncAction(v));
+                  },
+                ),
               const SizedBox(height: 14),
               Text(
                 '局域网信任设备（免频道同步）',
@@ -183,13 +186,13 @@ class ClipboardSyncSettingsContent extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '不加入任何远程频道时，也可在局域网内与下列已信任设备互相推送剪贴板（强制 mTLS 证书指纹校验，拒绝明文 HTTP）。',
+                '勾选后免频道局域网直传剪贴板（强制 mTLS 加密）。',
                 style: subtitleStyle,
               ),
               const SizedBox(height: 6),
               if (candidates.isEmpty)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  padding: const EdgeInsets.symmetric(vertical: 6),
                   child: Text(
                     '暂未发现局域网设备，打开电脑端 Rmsend 后会自动显示在这里',
                     style: subtitleStyle,
@@ -227,71 +230,95 @@ class ClipboardSyncSettingsContent extends StatelessWidget {
                           },
                   ),
                 ],
-              if (defaultTargetPlatform == TargetPlatform.android) ...[
-                const SizedBox(height: 14),
-                Text(
-                  '快捷推送（无需切回应用）',
-                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 4),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text('通知栏常驻快捷推送', style: titleStyle),
-                  subtitle: Text('下拉通知栏点一下即可推送当前剪贴板，无需切回 Rmsend', style: subtitleStyle),
-                  value: quickPushNotif,
-                  onChanged: (v) async {
-                    final ok = await ref.notifier(clipboardQuickPushNotificationProvider).setEnabled(v);
-                    if (!ok && context.mounted) {
-                      context.showSnackBar('请先授予通知权限后再开启常驻快捷推送');
-                    }
-                  },
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text(
-                    '也可在系统下拉控制中心添加「推送剪贴板」快捷磁贴，随时一键推送',
-                    style: subtitleStyle,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                const _AndroidShizukuCard(),
-              ],
               const SizedBox(height: 12),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: () async {
-                      final data = await Clipboard.getData(Clipboard.kTextPlain);
-                      final text = data?.text;
-                      if (text == null || text.trim().isEmpty) {
-                        if (context.mounted) {
-                          context.showSnackBar('本机剪贴板为空');
-                        }
-                        return;
-                      }
-                      ref.read(clipboardSyncProvider).markLocalClipboardKnown(text);
-                      final result = await pushClipboardToTargets(ref: ref, text: text);
-                      if (context.mounted) {
-                        context.showSnackBar(result.toSummary());
-                      }
-                    },
-                    icon: const Icon(Icons.upload_outlined, size: 18),
-                    label: const Text('立即推送本机剪贴板'),
-                  ),
-                  if (defaultTargetPlatform == TargetPlatform.android)
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        final granted = await android_channel.requestNotificationPermissionAndroid();
-                        if (context.mounted) {
-                          context.showSnackBar(granted ? '已开启通知栏一键复制' : '未授予通知权限');
-                        }
-                      },
-                      icon: const Icon(Icons.notifications_outlined, size: 18),
-                      label: const Text('开启通知一键复制'),
+              FilledButton.tonalIcon(
+                onPressed: () async {
+                  final data = await Clipboard.getData(Clipboard.kTextPlain);
+                  final text = data?.text;
+                  if (text == null || text.trim().isEmpty) {
+                    if (context.mounted) {
+                      context.showSnackBar('本机剪贴板为空');
+                    }
+                    return;
+                  }
+                  ref.read(clipboardSyncProvider).markLocalClipboardKnown(text);
+                  final result = await pushClipboardToTargets(ref: ref, text: text);
+                  if (context.mounted) {
+                    context.showSnackBar(result.toSummary());
+                  }
+                },
+                icon: const Icon(Icons.upload_outlined, size: 18),
+                label: const Text('立即推送本机剪贴板'),
+              ),
+              const SizedBox(height: 12),
+              RmsendSectionCard(
+                padding: EdgeInsets.zero,
+                child: Theme(
+                  data: theme.copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(
+                    initiallyExpanded: false,
+                    tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                    childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                    title: Text('更多与后台同步方式（进阶）', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      isMobile ? '定时监听、通知栏快捷推送、Shizuku 后台同步' : '切回窗口时自动同步等省电选项',
+                      style: subtitleStyle,
                     ),
-                ],
+                    children: [
+                      if (isMobile) ...[
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('持续定时监听剪贴板（每 1.2 秒）', style: titleStyle),
+                          subtitle: Text('默认关闭；开启后前台运行期间持续监测', style: subtitleStyle),
+                          value: msgState.autoClipboardSyncEnabled,
+                          onChanged: (v) async {
+                            await ref.redux(channelMessagesProvider).dispatchAsync(SetAutoClipboardSyncAction(v));
+                          },
+                        ),
+                        if (defaultTargetPlatform == TargetPlatform.android) ...[
+                          Divider(height: 1, color: dividerColor),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('通知栏常驻快捷推送', style: titleStyle),
+                            subtitle: Text('下拉通知栏点一下即可推送，也可在控制中心添加「推送剪贴板」磁贴', style: subtitleStyle),
+                            value: quickPushNotif,
+                            onChanged: (v) async {
+                              final ok = await ref.notifier(clipboardQuickPushNotificationProvider).setEnabled(v);
+                              if (!ok && context.mounted) {
+                                context.showSnackBar('请先授予通知权限后再开启常驻快捷推送');
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 6),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                final granted = await android_channel.requestNotificationPermissionAndroid();
+                                if (context.mounted) {
+                                  context.showSnackBar(granted ? '已开启通知栏一键复制' : '未授予通知权限');
+                                }
+                              },
+                              icon: const Icon(Icons.notifications_outlined, size: 18),
+                              label: const Text('开启通知一键复制'),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          const _AndroidShizukuCard(),
+                        ],
+                      ] else
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('打开 / 切回应用时自动同步', style: titleStyle),
+                          subtitle: Text('切回窗口时自动检查一次本机剪贴板', style: subtitleStyle),
+                          value: syncOnResume,
+                          onChanged: (v) async {
+                            await ref.notifier(syncClipboardOnResumeProvider).setEnabled(v);
+                          },
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),

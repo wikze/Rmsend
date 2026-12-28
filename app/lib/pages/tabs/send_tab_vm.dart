@@ -174,6 +174,25 @@ final sendTabVmProvider = ViewProvider((ref) {
           target: device,
           files: files,
         );
+      } else if (device.ip != null && device.signalingId != null) {
+        final lanReachable = await isDeviceLanReachable(device);
+        if (!context.mounted) return;
+        if (lanReachable) {
+          await ref
+              .notifier(sendProvider)
+              .startSession(
+                target: device,
+                files: files,
+                background: false,
+              );
+        } else {
+          await sendFilesViaWebRTC(
+            context: context,
+            ref: ref,
+            target: device,
+            files: files,
+          );
+        }
       } else if (device.ip != null) {
         await ref
             .notifier(sendProvider)

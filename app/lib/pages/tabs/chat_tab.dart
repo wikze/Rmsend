@@ -523,7 +523,16 @@ class _ChatTabState extends State<ChatTab> with Refena {
       return;
     }
 
-    if (targetDevice.ip != null) {
+    if (room.isLan) {
+      await ref
+          .notifier(sendProvider)
+          .startSession(
+            target: targetDevice,
+            files: files,
+            background: false,
+          );
+    } else if (targetDevice.ip != null && await isDeviceLanReachable(targetDevice)) {
+      if (!mounted) return;
       await ref
           .notifier(sendProvider)
           .startSession(
@@ -532,12 +541,22 @@ class _ChatTabState extends State<ChatTab> with Refena {
             background: false,
           );
     } else if (targetDevice.signalingId != null) {
+      if (!mounted) return;
       await sendFilesViaWebRTC(
         context: context,
         ref: ref,
         target: targetDevice,
         files: files,
       );
+    } else if (targetDevice.ip != null) {
+      if (!mounted) return;
+      await ref
+          .notifier(sendProvider)
+          .startSession(
+            target: targetDevice,
+            files: files,
+            background: false,
+          );
     }
   }
 
@@ -822,74 +841,79 @@ class _ChatTabState extends State<ChatTab> with Refena {
         ? ('私人频道 · 端到端加密', Colors.teal, Icons.shield_outlined)
         : ('共享频道 · 绝不同步剪贴板', Colors.orange.shade800, Icons.group_outlined);
 
+    // Room Header
+    final showClipboardPill = room.isLan || room.isPersonal;
     return Column(
       children: [
-        // Room Header
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            room.name,
-                            style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        RmsendStatusPill(
-                          label: bannerLabel,
-                          color: bannerColor,
-                          icon: bannerIcon,
-                        ),
-                      ],
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      room.name,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    if (!room.isLan && !room.isConnected)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          room.status?.phase == ChannelConnectionPhase.connecting ? '正在重新连接...' : (room.status?.errorMessage ?? '当前频道未连接，消息将暂无法发送'),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: room.status?.phase == ChannelConnectionPhase.connecting
-                                ? Theme.of(context).colorScheme.onSurfaceVariant
-                                : Theme.of(context).colorScheme.error,
+                  ),
+                  if (showClipboardPill) ...[
+                    const SizedBox(width: 8),
+                    Consumer(
+                      builder: (context, ref) {
+                        final autoPolling = ref.watch(channelMessagesProvider.select((s) => s.autoClipboardSyncEnabled));
+                        final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
+                        final active = autoPolling || syncOnResume;
+                        return Tooltip(
+                          message: '配置私人频道剪贴板自动同步、定时监听或手动推送',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: _openClipboardSettings,
+                            child: RmsendStatusPill(
+                              label: active ? '剪贴板同步 · 已开' : '剪贴板同步',
+                              color: active ? Colors.teal : Theme.of(context).colorScheme.onSurfaceVariant,
+                              icon: Icons.content_paste_go_outlined,
+                            ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
+                    ),
                   ],
-                ),
-              ),
-              Consumer(
-                builder: (context, ref) {
-                  final autoPolling = ref.watch(channelMessagesProvider.select((s) => s.autoClipboardSyncEnabled));
-                  final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
-                  final active = autoPolling || syncOnResume;
-                  return Tooltip(
-                    message: '配置私人频道剪贴板自动同步、定时监听或手动推送',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: _openClipboardSettings,
-                      child: RmsendStatusPill(
-                        label: active ? '剪贴板同步 · 已开' : '剪贴板同步',
-                        color: active ? Colors.teal : Theme.of(context).colorScheme.onSurfaceVariant,
-                        icon: Icons.content_paste_go_outlined,
-                      ),
+                  if (messages.isNotEmpty)
+                    IconButton(
+                      tooltip: '清空当前会话记录',
+                      icon: const Icon(Icons.delete_sweep_outlined),
+                      onPressed: () => _confirmClearRoom(room),
                     ),
-                  );
-                },
+                ],
               ),
-              if (messages.isNotEmpty)
-                IconButton(
-                  tooltip: '清空当前会话记录',
-                  icon: const Icon(Icons.delete_sweep_outlined),
-                  onPressed: () => _confirmClearRoom(room),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  RmsendStatusPill(
+                    label: bannerLabel,
+                    color: bannerColor,
+                    icon: bannerIcon,
+                  ),
+                ],
+              ),
+              if (!room.isLan && !room.isConnected)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    room.status?.phase == ChannelConnectionPhase.connecting ? '正在重新连接...' : (room.status?.errorMessage ?? '当前频道未连接，消息将暂无法发送'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: room.status?.phase == ChannelConnectionPhase.connecting
+                          ? Theme.of(context).colorScheme.onSurfaceVariant
+                          : Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -995,21 +1019,6 @@ class _ChatTabState extends State<ChatTab> with Refena {
                   tooltip: '选择文件发送',
                   onPressed: () => unawaited(_pickAndSendFiles(room, activeTarget, targets)),
                   icon: const Icon(Icons.attach_file),
-                ),
-                IconButton(
-                  tooltip: '粘贴剪贴板',
-                  onPressed: () async {
-                    final data = await Clipboard.getData(Clipboard.kTextPlain);
-                    final text = data?.text;
-                    if (text != null && text.isNotEmpty) {
-                      final next = _inputController.text.isEmpty ? text : '${_inputController.text}$text';
-                      _inputController.value = TextEditingValue(
-                        text: next,
-                        selection: TextSelection.collapsed(offset: next.length),
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.paste),
                 ),
                 Expanded(
                   child: TextField(

@@ -295,10 +295,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('打开 / 切回应用时自动同步'), findsOneWidget);
-    expect(find.text('持续定时监听剪贴板（每 1.2 秒）'), findsOneWidget);
     expect(find.text('自动写入收到的剪贴板'), findsOneWidget);
     expect(find.text('立即推送本机剪贴板'), findsOneWidget);
+    expect(find.text('更多与后台同步方式（进阶）'), findsOneWidget);
+    expect(find.text('持续定时监听剪贴板（每 1.2 秒）'), findsNothing);
 
+    await tester.ensureVisible(find.text('更多与后台同步方式（进阶）'));
+    await tester.tap(find.text('更多与后台同步方式（进阶）'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('持续定时监听剪贴板（每 1.2 秒）'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('文件接收与发送'));
     await tester.tap(find.text('文件接收与发送'));
     await tester.pumpAndSettle();
 

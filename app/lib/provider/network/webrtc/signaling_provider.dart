@@ -4,7 +4,6 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dart_mappable/dart_mappable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
@@ -129,6 +128,7 @@ class SignalingService extends ReduxNotifier<SignalingState> {
           return;
         }
         _lastConnectivity = current;
+        _ref.redux(nearbyDevicesProvider).dispatch(ClearFoundDevicesAction());
         if (current.any((r) => r != ConnectivityResult.none)) {
           _reconnectDebounce?.cancel();
           _reconnectDebounce = Timer(const Duration(milliseconds: 600), () {
@@ -803,31 +803,15 @@ Future<void> _handleIncomingRelayText(
   );
 
   final ctx = Routerino.context;
-  if (ctx.mounted) {
+  if (ctx.mounted && relayed.offline) {
     final messenger = ScaffoldMessenger.maybeOf(ctx);
     if (messenger != null) {
-      if (relayed.offline) {
-        final now = DateTime.now();
-        final lastToast = signalingService._lastOfflineToastAt;
-        if (lastToast == null || now.difference(lastToast) > const Duration(seconds: 3)) {
-          signalingService._lastOfflineToastAt = now;
-          messenger.showSnackBar(
-            SnackBar(content: Text('收到来自「${config.name}」的离线消息，请点消息图标查看')),
-          );
-        }
-      } else {
-        final preview = plaintext.length > 48 ? '${plaintext.substring(0, 48)}…' : plaintext;
+      final now = DateTime.now();
+      final lastToast = signalingService._lastOfflineToastAt;
+      if (lastToast == null || now.difference(lastToast) > const Duration(seconds: 3)) {
+        signalingService._lastOfflineToastAt = now;
         messenger.showSnackBar(
-          SnackBar(
-            content: Text('${relayed.sender.alias}：$preview'),
-            action: SnackBarAction(
-              label: '复制',
-              onPressed: () {
-                ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
-                unawaited(Clipboard.setData(ClipboardData(text: plaintext)));
-              },
-            ),
-          ),
+          SnackBar(content: Text('收到来自「${config.name}」的离线消息，请点消息图标查看')),
         );
       }
     }
