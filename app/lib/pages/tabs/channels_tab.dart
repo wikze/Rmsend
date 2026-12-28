@@ -1300,7 +1300,11 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: _turnUrlController,
-                    decoration: _fieldDecoration('TURN 地址（可选，用于中继兜底）', hintText: 'turn:host:3478'),
+                    decoration: _fieldDecoration(
+                      'TURN 地址（可选，用于中继兜底）',
+                      hintText: 'free.expressturn.com:3478 或 turn:host:3478',
+                      helperText: '支持直接粘贴裸地址（自动补全 turn:）或逗号分隔多条',
+                    ),
                   ),
                   const SizedBox(height: 10),
                   TextField(

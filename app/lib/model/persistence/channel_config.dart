@@ -44,6 +44,26 @@ class ChannelConfig with ChannelConfigMappable {
     this.transport = 'ws',
   });
 
+  static String normalizeStunUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('stun:') || lower.startsWith('stuns:')) {
+      return trimmed;
+    }
+    return 'stun:$trimmed';
+  }
+
+  static List<String> normalizeTurnUrls(String raw) {
+    return raw.split(RegExp(r'[,;\n]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).map((item) {
+      final lower = item.toLowerCase();
+      if (lower.startsWith('turn:') || lower.startsWith('turns:')) {
+        return item;
+      }
+      return 'turn:$item';
+    }).toList();
+  }
+
   static bool isValidChannelId(String id) => _channelIdPattern.hasMatch(id.trim());
 
   static bool isValidServerUrl(String url) {
@@ -159,15 +179,15 @@ class ChannelConfig with ChannelConfigMappable {
   /// Builds ICE server configs for WebRTC (STUN first, optional TURN relay fallback).
   List<IceServerConfig> toIceServers() {
     final result = <IceServerConfig>[];
-    final stuns = stunServers.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final stuns = stunServers.map(normalizeStunUrl).where((e) => e.isNotEmpty).toList();
     if (stuns.isNotEmpty) {
       result.add(IceServerConfig(urls: stuns));
     }
-    final turn = turnUrl.trim();
-    if (turn.isNotEmpty) {
+    final turns = normalizeTurnUrls(turnUrl);
+    if (turns.isNotEmpty) {
       result.add(
         IceServerConfig(
-          urls: [turn],
+          urls: turns,
           username: turnUsername.isNotEmpty ? turnUsername : null,
           credential: turnCredential.isNotEmpty ? turnCredential : null,
         ),

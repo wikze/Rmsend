@@ -142,6 +142,41 @@ void main() {
       expect(s2[1].username, 'user');
       expect(s2[1].credential, 'pass');
     });
+
+    test('normalizes bare STUN and multi-entry TURN URLs', () {
+      expect(ChannelConfig.normalizeStunUrl('stun.miwifi.com:3478'), 'stun:stun.miwifi.com:3478');
+      expect(ChannelConfig.normalizeStunUrl('STUNS:stun.example.com:5349'), 'STUNS:stun.example.com:5349');
+      expect(ChannelConfig.normalizeStunUrl('   '), isEmpty);
+
+      expect(
+        ChannelConfig.normalizeTurnUrls('free.expressturn.com:3478, free.expressturn.com:3478?transport=tcp\nturns:turn.example.com:443'),
+        [
+          'turn:free.expressturn.com:3478',
+          'turn:free.expressturn.com:3478?transport=tcp',
+          'turns:turn.example.com:443',
+        ],
+      );
+
+      const bareConfig = ChannelConfig(
+        id: '3',
+        name: 'ExpressTURN',
+        serverUrl: 'wss://broker.emqx.io:8084/mqtt',
+        channelId: 'ch3',
+        stunServers: ['stun.example.com:3478', ''],
+        turnUrl: 'free.expressturn.com:3478, free.expressturn.com:3478?transport=tcp',
+        turnUsername: 'demo-user',
+        turnCredential: 'demo-pass',
+      );
+      final ice = bareConfig.toIceServers();
+      expect(ice.length, 2);
+      expect(ice[0].urls, ['stun:stun.example.com:3478']);
+      expect(ice[1].urls, [
+        'turn:free.expressturn.com:3478',
+        'turn:free.expressturn.com:3478?transport=tcp',
+      ]);
+      expect(ice[1].username, 'demo-user');
+      expect(ice[1].credential, 'demo-pass');
+    });
   });
 
   group('NearbyDevicesState LAN-first merge', () {

@@ -6,7 +6,7 @@ import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
-enum _GuideTab { manual, aiPrompt }
+enum _GuideTab { manual, freeTurn, aiPrompt }
 
 enum _ProxyMode { cloudflareTunnel, nginxTls }
 
@@ -166,12 +166,17 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
               items: const [
                 RmsendSegmentItem(
                   value: _GuideTab.manual,
-                  label: '手动配置教程',
-                  icon: Icons.menu_book_outlined,
+                  label: '自建教程',
+                  icon: Icons.dns_outlined,
+                ),
+                RmsendSegmentItem(
+                  value: _GuideTab.freeTurn,
+                  label: '免费 TURN',
+                  icon: Icons.bolt_outlined,
                 ),
                 RmsendSegmentItem(
                   value: _GuideTab.aiPrompt,
-                  label: 'AI 自动化提示词',
+                  label: 'AI 提示词',
                   icon: Icons.auto_awesome_outlined,
                 ),
               ],
@@ -180,7 +185,12 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
             ),
           ),
           const SizedBox(height: 16),
-          if (_tab == _GuideTab.manual) ..._buildManualGuide(context) else ..._buildAiPromptBuilder(context),
+          if (_tab == _GuideTab.manual)
+            ..._buildManualGuide(context)
+          else if (_tab == _GuideTab.freeTurn)
+            ..._buildFreeTurnGuide(context)
+          else
+            ..._buildAiPromptBuilder(context),
           const SizedBox(height: 36),
         ],
       ),
@@ -216,9 +226,9 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
         number: '1',
         title: '准备一台 Linux 云服务器',
         subtitle: '推荐 Ubuntu 22.04 / Debian 12 等主流 Linux，1C1G 或 2C2G 即可流畅运行。',
-        child: const Text(
+        child: Text(
           '若想给朋友使用，可让朋友各自部署自己的服务器创建独立频道，也可以分享你的共享频道二维码（共享频道默认绝不同步剪贴板）。',
-          style: TextStyle(color: Colors.grey, fontSize: 13),
+          style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontSize: 13),
         ),
       ),
       const SizedBox(height: 12),
@@ -354,6 +364,106 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
     ];
   }
 
+  List<Widget> _buildFreeTurnGuide(BuildContext context) {
+    final theme = Theme.of(context);
+    final subtle = theme.colorScheme.onSurfaceVariant;
+    const expressTurnMulti = 'free.expressturn.com:3478, free.expressturn.com:3478?transport=tcp';
+    return [
+      RmsendSectionCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.bolt_outlined, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('免服务器 + 免费 TURN 跨网传大文件', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '• 免服务器（公共 MQTT）负责加密握手与聊天，遇严格/对称型 NAT 打洞失败时，搭配免费 TURN 即可跨网传大文件（不再受 2MB 托底限制）。\n'
+              '• 局域网零损耗：同一 Wi-Fi 下仍优先走原版 LocalSend 局域网直连，不消耗任何 TURN 流量。\n'
+              '• 单端配置即够用：WebRTC 通常只需你自己一端填写 TURN，分享频道给朋友时无需暴露凭据也能协助穿透。',
+              style: TextStyle(height: 1.5),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      _StepCard(
+        number: '1',
+        title: '推荐首选：ExpressTURN（最简单・免绑卡）',
+        subtitle: '静态地址 + 账号密码，无需绑定信用卡，几分钟即可在 Rmsend 免服务器或自建频道中开箱即用。',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                RmsendStatusPill(label: '推荐新手', color: Colors.green, icon: Icons.thumb_up_outlined),
+                RmsendStatusPill(label: '免绑卡', color: Colors.teal),
+                RmsendStatusPill(label: '开箱即用', color: Colors.blue),
+              ],
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              '1. 打开 https://www.expressturn.com/ 注册免费账号并登录控制台。\n'
+              '2. 复制控制台显示的 TURN 服务器（free.expressturn.com:3478）、用户名（<你的用户名>）和密码（<你的密码>）。「密钥」为付费动态密钥功能，直接留空即可。\n'
+              '3. 打开 Rmsend「公网频道 → 新建/编辑频道（或服务器管理）→ 展开 STUN / TURN 高级设置」，直接粘贴即可——Rmsend 会自动补全 turn: 前缀。',
+              style: TextStyle(fontSize: 13, height: 1.5),
+            ),
+            const SizedBox(height: 10),
+            RmsendCodeBlock(
+              code:
+                  'TURN 地址（UDP + TCP 双保险，可直接复制）：\n'
+                  '$expressTurnMulti\n'
+                  'TURN 用户名：<你的用户名>\n'
+                  'TURN 密码：<你的密码>',
+              copyLabel: '复制 TURN 地址',
+              onCopy: () => _copy(expressTurnMulti, '已复制 ExpressTURN UDP+TCP 地址'),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '提示：如需只填一条，直接填 free.expressturn.com:3478 即可。',
+              style: TextStyle(fontSize: 12, color: subtle),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      _StepCard(
+        number: '2',
+        title: '其他可选：Cloudflare Realtime TURN（1 TB / 月，需绑卡）',
+        subtitle: '仅作参考了解；因需绑定支付方式且采用临时动态凭据，新手仍推荐上面的 ExpressTURN。',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                RmsendStatusPill(label: '1 TB / 月免费', color: Colors.orange),
+                RmsendStatusPill(label: '需绑卡', color: Colors.blueGrey),
+                RmsendStatusPill(label: '动态临时凭据', color: Colors.purple),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Cloudflare Realtime（Calls）TURN 提供每月 1,000 GB 免费中继流量并支持 443 端口穿透，'
+              '但开通需绑定支付方式，且不提供永久静态密码（需通过 API 定期换取 24~48 小时有效的临时凭据）。'
+              '如果不想折腾绑卡和动态凭据，直接使用 ExpressTURN 或自建 coturn 更省心。',
+              style: TextStyle(fontSize: 13, color: subtle, height: 1.5),
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
   List<Widget> _buildAiPromptBuilder(BuildContext context) {
     final prompt = _buildAiPrompt();
     return [
@@ -363,9 +473,9 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
           children: [
             Text('生成专属 AI 部署提示词', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               '选择部署方式后一键复制，发给具备终端/SSH 能力的 AI 助手即可自动化部署与校验。下方输入框留空则保留占位符。',
-              style: TextStyle(color: Colors.grey, fontSize: 13),
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
             ),
             const SizedBox(height: 14),
             const Text('HTTPS / WSS 方案', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
@@ -499,7 +609,7 @@ class _StepCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          Text(subtitle, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+          Text(subtitle, style: TextStyle(fontSize: 13, color: colorScheme.onSurfaceVariant)),
           const SizedBox(height: 10),
           child,
         ],

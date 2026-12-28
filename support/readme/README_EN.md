@@ -7,21 +7,32 @@
 
 [简体中文](../../README.md) | **English**
 
-**Rmsend** is an open-source cross-platform file and message transfer app derived from [**LocalSend**](https://github.com/localsend/localsend) (`v1.19.2`, Apache License 2.0).
+**Rmsend** is a cross-network fork of [**LocalSend**](https://github.com/localsend/localsend) (`v1.19.2`, Apache License 2.0) — built for everyday **Windows ↔ Android** LAN and WAN file transfer, E2E-encrypted channel chat, and privacy-bounded clipboard sync.
 
-While staying **100% LAN-interoperable with official LocalSend** (same port `53317`, multicast discovery, and v2 HTTP mTLS protocol) and installing **side-by-side** with an independent identity (`org.rmsend.rmsend_app`, `rmsend_app.exe`), Rmsend adds self-hosted multi-channel WAN transfers, isolated per-channel chat, privacy-bounded clipboard sync, and offline Android QR scanning.
+It stays **100% LAN-interoperable with official LocalSend** (same port `53317`, multicast discovery, and v2 HTTP mTLS protocol) and installs **side-by-side** (`org.rmsend.rmsend_app`, `rmsend_app.exe`). No server? Use **Zero-Server MQTT over WSS + Free TURN** (**ExpressTURN** recommended, no credit card required) with a ≤ 2 MB encrypted signaling fallback. Have a VPS? Self-host the lightweight Rust Axum signaling server + `coturn`.
 
-## What's New vs Upstream LocalSend (`v1.19.2`)
+## Comparison: LocalSend vs Rmsend
+
+| Feature | LocalSend (`v1.19.2`) | Rmsend (Zero-Server Mode) | Rmsend (Self-Hosted Mode) |
+| --- | --- | --- | --- |
+| **LAN Transfer (`53317`)** | v2 HTTP/HTTPS + multicast | **100% compatible, untouched** | **100% compatible, untouched** |
+| **WAN / Cross-Network** | Experimental / no auth | Public MQTT-over-WSS failover (E2E encrypted) | Self-hosted Rust Axum signaling (`X-Channel-Auth` headers) |
+| **NAT Traversal / Relay** | — | STUN + **Free TURN (ExpressTURN recommended)** + ≤ 2 MB fallback | STUN + `coturn` / Free TURN + ≤ 2 MB fallback |
+| **Chat & Offline Queue** | LAN `.txt` prompt | Isolated E2E channel chat + local history | Isolated E2E chat + local history + in-memory offline replay |
+| **Clipboard Sync** | None | Trusted LAN mTLS / personal channel + Android Tile / **Shizuku** | Trusted LAN mTLS / personal channel + Android Tile / **Shizuku** |
+| **Server Profiles & Sharing** | — | Zero setup | Reusable profiles, single-channel `tkt_` guest tickets, encrypted backups |
+
+## Key Features & What's New vs Upstream LocalSend (`v1.19.2`)
 
 - **LAN / Public Dual-Mode Send View**: Clearly separates local and channel peers, defaulting to **LAN-first routing** when a peer is reachable on both networks (with a manual *Force WAN* toggle and configurable WAN file-size warnings).
-- **Zero-Server Public Signaling & 2 MB Fallback**: Choose *Zero-Server* mode with public MQTT-over-WSS multi-broker failover (mandatory password, SHA-256 opaque topics, full-frame `ChaCha20-Poly1305` E2E encryption). Files always prefer WebRTC P2P; only **≤ 2 MB** files fall back to encrypted chunked signaling when P2P fails.
+- **Zero-Server Public Signaling, Free TURN & 2 MB Fallback**: Choose *Zero-Server* mode with public MQTT-over-WSS multi-broker failover (mandatory password, SHA-256 opaque topics, full-frame `ChaCha20-Poly1305` E2E encryption). Pair it with **ExpressTURN** (no credit card; bare `host:port` and comma-separated URLs are auto-normalized to `turn:`). The in-app guide also notes Cloudflare Realtime TURN as a credit-card-required alternative. Files always prefer WebRTC P2P; only **≤ 2 MB** files fall back to encrypted chunked signaling when P2P fails.
 - **LAN Trusted Clipboard & Android Background Sync**: Sync clipboard directly across explicitly trusted LAN peers without joining any channel (strict mutual TLS fingerprint verification, plaintext HTTP rejected, unified `messageId` deduplication). Android adds a Quick Settings Tile (*推送剪贴板*), optional persistent silent push notification, and optional **Shizuku** true background clipboard monitor with guided setup.
 - **Server Profiles, Scoped Guest Tickets & Encrypted Backups**: Manage reusable self-hosted servers from both *Channels* and *Settings*, test connectivity/auth live, sync edits across linked channels, issue **single-channel guest tickets** (`tkt_`) when sharing with friends, and back up/restore servers with password-encrypted `rmsend://server?e=...` links.
-- **Password-Protected Multi-Channel Networking**: Connect to multiple self-hosted or shared signaling servers simultaneously (`PBKDF2-HMAC-SHA256` + `HKDF-SHA256` + `ChaCha20-Poly1305` E2E encryption with downgrade protection, header-based `X-Channel-Auth` / `Authorization: Bearer` auth kept out of URL logs), WebRTC P2P + `coturn` TURN fallback, real-time speed/ETA & cancellable sending, foreground keepalive notifications, and instant reconnect on network switch.
+- **Password-Protected Multi-Channel Networking**: Connect to multiple self-hosted or shared signaling servers simultaneously (`PBKDF2-HMAC-SHA256` + `HKDF-SHA256` + `ChaCha20-Poly1305` E2E encryption with downgrade protection, header-based `X-Channel-Auth` / `Authorization: Bearer` auth kept out of URL logs), WebRTC P2P + `coturn` / Free TURN fallback, real-time speed/ETA & cancellable sending, foreground keepalive notifications, and instant reconnect on network switch.
 - **Per-Channel Chat Tab**: Isolated room per channel (plus a LAN room compatible with LocalSend v2 `.txt` messages), instant E2E text with per-room local persistence and short-lived in-memory offline replay, clickable URLs, one-tap copy, and inline file attachments.
-- **Privacy-Bounded Clipboard Sync**: Hard-restricted to **personal channels only** (blocked on shared channels and LAN). Continuous 1.2s polling is **OFF by default** (zero idle timer); mobile devices default to one-shot foreground-resume sync (friendly to Xiaomi/HyperOS) plus Android notification one-tap Copy and anti-loop protection.
+- **Privacy-Bounded Clipboard Sync**: Cross-network clipboard sync is hard-restricted to **personal channels only** (blocked on shared channels). Continuous 1.2s polling is **OFF by default** (zero idle timer); mobile devices default to one-shot foreground-resume sync (friendly to Xiaomi/HyperOS) plus Android notification one-tap Copy and anti-loop protection.
 - **Offline QR Code Import & Safe Sharing**: Built-in Android **CameraX + ZXing Core** scanner (camera & gallery, zero GMS). Duplicate imports prompt to overwrite or keep both; sharing strips both the *personal* flag and *TURN relay credentials* by default.
-- **Streamlined Settings, Updater & Self-Hosting**: Collapsible settings groups with inline expandable advanced settings, GitHub Release updater with streaming **SHA-256** verification, fine-grained per-room server locks with separate connection/message rate limits, prebuilt `ghcr.io/wikze/rmsend-server:latest` Docker image (no Rust compilation needed on 1C1G VPSs), and an in-app manual guide & customizable AI deployment prompt.
+- **Streamlined Settings, Updater & Guides**: Collapsible settings groups with inline expandable advanced settings, GitHub Release updater with streaming **SHA-256** verification, fine-grained per-room server locks with separate connection/message rate limits, prebuilt `ghcr.io/wikze/rmsend-server:latest` Docker image (no Rust compilation needed on 1C1G VPSs), and an in-app **Free TURN guide (ExpressTURN & Cloudflare)**, self-hosting guide, and customizable AI deployment prompt.
 
 ## Tech Stack & Frameworks
 
