@@ -65,7 +65,7 @@ jobs:
           Rename-Item -Path "$out\rmsend.exe" -NewName "Rmsend-$ver-windows-x64-setup.exe"
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: rmsend-windows-x64
           path: |
@@ -126,7 +126,7 @@ jobs:
           cp app/build/app/outputs/flutter-apk/app-release.apk "dist/Rmsend-${{ needs.version.outputs.version }}-android-arm64.apk"
 
       - name: Upload Android APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: rmsend-android-arm64
           path: dist/Rmsend-${{ needs.version.outputs.version }}-android-arm64.apk
@@ -147,7 +147,7 @@ jobs:
           cp target/release/server dist/rmsend-server-linux-x64
 
       - name: Upload Server Binary
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: rmsend-server-linux-x64
           path: dist/rmsend-server-linux-x64
