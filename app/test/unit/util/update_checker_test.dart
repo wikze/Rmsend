@@ -414,5 +414,99 @@ Older notes.
       expect(fromPrefix.status, UpdateCheckStatus.updateAvailable);
       expect(fromPrefix.release?.sourceLabel, contains('国内镜像'));
     });
+
+    test('isSourceArchiveAsset and selectPlatformAsset ignore Gitee source archives', () {
+      const zipArchive = RmsendReleaseAsset(
+        name: 'v2.0.3.zip',
+        downloadUrl: 'https://gitee.com/wikze/Rmsend/archive/refs/tags/v2.0.3.zip',
+        size: 0,
+      );
+      const tarArchive = RmsendReleaseAsset(
+        name: 'v2.0.3.tar.gz',
+        downloadUrl: 'https://gitee.com/wikze/Rmsend/archive/refs/tags/v2.0.3.tar.gz',
+        size: 0,
+      );
+      const portableZip = RmsendReleaseAsset(
+        name: 'Rmsend-2.0.3-windows-x64-portable.zip',
+        downloadUrl: 'https://gitee.com/wikze/Rmsend/releases/download/v2.0.3/Rmsend-2.0.3-windows-x64-portable.zip',
+        size: 26663599,
+      );
+      const setupExe = RmsendReleaseAsset(
+        name: 'Rmsend-2.0.3-windows-x64-setup.exe',
+        downloadUrl: 'https://gitee.com/wikze/Rmsend/releases/download/v2.0.3/Rmsend-2.0.3-windows-x64-setup.exe',
+        size: 19375984,
+      );
+
+      expect(isSourceArchiveAsset(zipArchive), isTrue);
+      expect(isSourceArchiveAsset(tarArchive), isTrue);
+      expect(isSourceArchiveAsset(portableZip), isFalse);
+      expect(isSourceArchiveAsset(setupExe), isFalse);
+      expect(selectPlatformAsset([zipArchive, tarArchive], platform: TargetPlatform.windows, isPortable: true), isNull);
+      expect(selectPlatformAsset([zipArchive, portableZip], platform: TargetPlatform.windows, isPortable: true)?.name, portableZip.name);
+    });
+
+    test('chinaMirror falls back to mirror prefix when Gitee only has source archives', () async {
+      const hashA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final base = 'http://${server.address.address}:${server.port}';
+      server.listen((req) async {
+        final rawPath = req.uri.toString();
+        if (req.uri.path == '/api/v5/repos/wikze/Rmsend/releases/latest') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(
+            jsonEncode({
+              'tag_name': 'v2.0.4',
+              'name': 'Rmsend v2.0.4',
+              'assets': [
+                {
+                  'name': 'v2.0.4.zip',
+                  'browser_download_url': 'https://gitee.com/wikze/Rmsend/archive/refs/tags/v2.0.4.zip',
+                },
+                {
+                  'name': 'v2.0.4.tar.gz',
+                  'browser_download_url': 'https://gitee.com/wikze/Rmsend/archive/refs/tags/v2.0.4.tar.gz',
+                },
+              ],
+            }),
+          );
+        } else if (rawPath.contains('pubspec.yaml')) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write('version: 2.0.4+74\n');
+        } else if (rawPath.contains('/v2.0.4/SHA256SUMS.txt')) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write('$hashA  Rmsend-2.0.4-windows-x64-portable.zip\n');
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final result = await checkLatestGitHubRelease(
+        currentVersion: '2.0.3',
+        source: UpdateDownloadSource.chinaMirror,
+        platform: TargetPlatform.windows,
+        isPortable: true,
+        defaultGiteeMirrorRepo: 'wikze/Rmsend',
+        giteeApiBaseUrl: '$base/api/v5',
+        chinaMirrorPrefixes: ['$base/mirror/'],
+        apiUrl: '$base/api/latest',
+        webLatestUrl: '$base/web/releases/latest',
+        downloadBaseUrl: 'https://github.com/wikze/Rmsend/releases/download',
+        rawPubspecUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/pubspec.yaml',
+        rawChangelogUrl: 'https://raw.githubusercontent.com/wikze/Rmsend/main/app/assets/CHANGELOG.md',
+        jsDelivrPubspecUrl: '$base/jsdelivr/pubspec.yaml',
+        jsDelivrChangelogUrl: '$base/jsdelivr/CHANGELOG.md',
+      );
+
+      expect(result.status, UpdateCheckStatus.updateAvailable);
+      expect(result.release?.sourceLabel, contains('国内镜像'));
+      expect(
+        selectPlatformAsset(result.release!.assets, platform: TargetPlatform.windows, isPortable: true)?.name,
+        'Rmsend-2.0.4-windows-x64-portable.zip',
+      );
+    });
   });
 }

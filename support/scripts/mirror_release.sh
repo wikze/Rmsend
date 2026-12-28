@@ -62,22 +62,30 @@ sync_gitee_release() {
   local existing_names
   existing_names="$(curl -fsS "${api}/repos/${repo}/releases/${release_id}/attach_files?access_token=${enc_token}" | jq -r '.[].name // empty' || true)"
 
-  shopt -s nullglob
-  for file in "$assets_dir"/*; do
+  while IFS= read -r file; do
     [[ -f "$file" ]] || continue
-    local base
+    local base size_bytes resp http_code body
     base="$(basename "$file")"
+    size_bytes="$(wc -c <"$file" | tr -d ' ')"
     if grep -Fxq "$base" <<<"$existing_names"; then
       echo "[Gitee] Skipping existing asset: $base"
       continue
     fi
-    echo "[Gitee] Uploading asset: $base"
-    curl -fsS -X POST \
+    echo "[Gitee] Uploading asset: $base (${size_bytes} bytes)"
+    resp="$(curl --http1.1 --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 5 -sS \
+      -w '\n__HTTP_STATUS__:%{http_code}' \
+      -X POST \
       -F "access_token=${token}" \
       -F "file=@${file}" \
-      "${api}/repos/${repo}/releases/${release_id}/attach_files" >/dev/null
-  done
-  shopt -u nullglob
+      "${api}/repos/${repo}/releases/${release_id}/attach_files" || true)"
+    http_code="$(echo "$resp" | sed -n 's/^__HTTP_STATUS__://p' | tail -n1)"
+    body="$(echo "$resp" | sed '/^__HTTP_STATUS__:/d' | head -c 400)"
+    if [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+      echo "[Gitee] Uploaded $base (HTTP $http_code)"
+    else
+      echo "[Gitee] Warning: failed to upload $base (HTTP ${http_code:-curl_error}): ${body}" >&2
+    fi
+  done < <(find "$assets_dir" -maxdepth 1 -type f -printf '%s\t%p\n' | sort -n | cut -f2-)
 }
 
 sync_gitcode_release() {
@@ -110,24 +118,30 @@ sync_gitcode_release() {
 
   existing_assets="$(echo "$release_json" | jq -r '.assets[]?.name // empty' 2>/dev/null || true)"
 
-  shopt -s nullglob
-  for file in "$assets_dir"/*; do
+  while IFS= read -r file; do
     [[ -f "$file" ]] || continue
-    local base
+    local base size_bytes resp http_code body
     base="$(basename "$file")"
+    size_bytes="$(wc -c <"$file" | tr -d ' ')"
     if grep -Fxq "$base" <<<"$existing_assets"; then
       echo "[GitCode] Skipping existing asset: $base"
       continue
     fi
-    echo "[GitCode] Uploading asset: $base"
-    curl -fsS -X POST \
+    echo "[GitCode] Uploading asset: $base (${size_bytes} bytes)"
+    resp="$(curl --http1.1 --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 5 -sS \
+      -w '\n__HTTP_STATUS__:%{http_code}' \
+      -X POST \
       -H "PRIVATE-TOKEN: ${token}" \
       -F "file=@${file}" \
-      "${api}/repos/${repo}/releases/${tag}/attach_files" >/dev/null || {
-        echo "[GitCode] Warning: failed to upload $base (check GitCode API compatibility or token scope)." >&2
-      }
-  done
-  shopt -u nullglob
+      "${api}/repos/${repo}/releases/${tag}/attach_files" || true)"
+    http_code="$(echo "$resp" | sed -n 's/^__HTTP_STATUS__://p' | tail -n1)"
+    body="$(echo "$resp" | sed '/^__HTTP_STATUS__:/d' | head -c 400)"
+    if [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+      echo "[GitCode] Uploaded $base (HTTP $http_code)"
+    else
+      echo "[GitCode] Warning: failed to upload $base (HTTP ${http_code:-curl_error}): ${body}" >&2
+    fi
+  done < <(find "$assets_dir" -maxdepth 1 -type f -printf '%s\t%p\n' | sort -n | cut -f2-)
 }
 
 any_configured=0

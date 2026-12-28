@@ -251,6 +251,21 @@ bool isNewerVersion(String latest, String current) {
   return false;
 }
 
+final RegExp _versionedSourceArchivePattern = RegExp(
+  r'^v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?\.(?:zip|tar\.gz|tgz)$',
+  caseSensitive: false,
+);
+
+/// Returns true when [asset] is an auto-generated repository source archive
+/// (such as Gitee/GitHub `v2.0.3.zip` or `v2.0.3.tar.gz`) rather than a release binary.
+bool isSourceArchiveAsset(RmsendReleaseAsset asset) {
+  final lowerUrl = asset.downloadUrl.toLowerCase();
+  if (lowerUrl.contains('/archive/refs/tags/') || lowerUrl.contains('/repository/archive/')) {
+    return true;
+  }
+  return _versionedSourceArchivePattern.hasMatch(asset.name.trim());
+}
+
 /// Picks the most appropriate downloadable asset for the current platform.
 RmsendReleaseAsset? selectPlatformAsset(
   List<RmsendReleaseAsset> assets, {
@@ -263,7 +278,7 @@ RmsendReleaseAsset? selectPlatformAsset(
 
   RmsendReleaseAsset? firstMatch(bool Function(String lowerName) predicate) {
     for (final asset in assets) {
-      if (asset.downloadUrl.isNotEmpty && predicate(asset.name.toLowerCase())) {
+      if (asset.downloadUrl.isNotEmpty && !isSourceArchiveAsset(asset) && predicate(asset.name.toLowerCase())) {
         return asset;
       }
     }
@@ -710,13 +725,15 @@ Future<UpdateCheckResult> _checkLatestReleaseViaGiteeStyleApi({
       if (name.isEmpty) {
         continue;
       }
-      assets.add(
-        RmsendReleaseAsset(
-          name: name,
-          downloadUrl: rawUrl,
-          size: (entry['size'] as num?)?.toInt() ?? 0,
-        ),
+      final candidate = RmsendReleaseAsset(
+        name: name,
+        downloadUrl: rawUrl,
+        size: (entry['size'] as num?)?.toInt() ?? 0,
       );
+      if (isSourceArchiveAsset(candidate)) {
+        continue;
+      }
+      assets.add(candidate);
     }
 
     final release = RmsendReleaseInfo(
@@ -855,6 +872,8 @@ Future<UpdateCheckResult> _checkLatestReleaseDirectGitHub({
 Future<UpdateCheckResult> checkLatestGitHubRelease({
   required String currentVersion,
   UpdateDownloadSource source = UpdateDownloadSource.github,
+  TargetPlatform? platform,
+  bool isPortable = false,
   String customMirrorUrl = '',
   List<String> chinaMirrorPrefixes = defaultChinaMirrorPrefixes,
   String? defaultGiteeMirrorRepo = rmsendGiteeMirrorRepo,
@@ -890,8 +909,11 @@ Future<UpdateCheckResult> checkLatestGitHubRelease({
             platformName: 'Gitee',
             webHost: 'gitee.com',
           );
-          if ((giteeResult.status == UpdateCheckStatus.updateAvailable || giteeResult.status == UpdateCheckStatus.upToDate) &&
-              (giteeResult.release?.assets.isNotEmpty ?? false)) {
+          final giteeAssets = giteeResult.release?.assets ?? const <RmsendReleaseAsset>[];
+          final hasUsableBinary = platform != null
+              ? selectPlatformAsset(giteeAssets, platform: platform, isPortable: isPortable) != null
+              : giteeAssets.any((a) => !isSourceArchiveAsset(a));
+          if (giteeResult.status == UpdateCheckStatus.upToDate || (giteeResult.status == UpdateCheckStatus.updateAvailable && hasUsableBinary)) {
             return giteeResult;
           }
         }
@@ -1183,6 +1205,8 @@ class _UpdateCheckDialogState extends State<_UpdateCheckDialog> {
     final result = await checkLatestGitHubRelease(
       currentVersion: widget.currentVersion,
       source: _source,
+      platform: defaultTargetPlatform,
+      isPortable: widget.isPortable,
       customMirrorUrl: customUrl,
     );
     if (!mounted) {
