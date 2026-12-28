@@ -146,6 +146,180 @@ Future<bool> showMessageNotificationAndroid({
   }
 }
 
+Future<void> Function(String text)? _quickPushClipboardHandler;
+Future<void> Function(String text)? _backgroundClipboardHandler;
+bool _methodCallHandlerAttached = false;
+
+void _ensureMethodCallHandler() {
+  if (_methodCallHandlerAttached) {
+    return;
+  }
+  _methodCallHandlerAttached = true;
+  _methodChannel.setMethodCallHandler((call) async {
+    final text = call.arguments as String?;
+    if (text == null) {
+      return;
+    }
+    if (call.method == 'onQuickPushClipboard') {
+      await _quickPushClipboardHandler?.call(text);
+    } else if (call.method == 'onBackgroundClipboardChanged') {
+      await _backgroundClipboardHandler?.call(text);
+    }
+  });
+}
+
+/// Registers a callback invoked when Android's translucent quick-push Activity
+/// captures clipboard text (from the Quick Settings Tile or persistent notification).
+void setQuickPushClipboardHandler(Future<void> Function(String text)? handler) {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return;
+  }
+  _quickPushClipboardHandler = handler;
+  _ensureMethodCallHandler();
+}
+
+/// Registers a callback invoked when the optional Shizuku background clipboard
+/// monitor detects a new clipboard entry.
+void setBackgroundClipboardHandler(Future<void> Function(String text)? handler) {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return;
+  }
+  _backgroundClipboardHandler = handler;
+  _ensureMethodCallHandler();
+}
+
+enum ShizukuStatus {
+  notInstalled,
+  notRunning,
+  permissionDenied,
+  ready,
+  unsupported,
+}
+
+Future<ShizukuStatus> getShizukuStatusAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return ShizukuStatus.unsupported;
+  }
+  try {
+    final raw = await _methodChannel.invokeMethod<String>('getShizukuStatus');
+    return switch (raw) {
+      'ready' => ShizukuStatus.ready,
+      'permission_denied' => ShizukuStatus.permissionDenied,
+      'not_running' => ShizukuStatus.notRunning,
+      'not_installed' => ShizukuStatus.notInstalled,
+      _ => ShizukuStatus.unsupported,
+    };
+  } catch (e) {
+    _logger.warning('Could not query Shizuku status', e);
+    return ShizukuStatus.notInstalled;
+  }
+}
+
+Future<bool> requestShizukuPermissionAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('requestShizukuPermission') ?? false;
+  } catch (e) {
+    _logger.warning('Could not request Shizuku permission', e);
+    return false;
+  }
+}
+
+Future<bool> setShizukuClipboardMonitorAndroid(bool enabled) async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('setShizukuClipboardMonitor', {
+          'enabled': enabled,
+        }) ??
+        false;
+  } catch (e) {
+    _logger.warning('Could not toggle Shizuku clipboard monitor', e);
+    return false;
+  }
+}
+
+Future<void> markNativeClipboardKnownAndroid(String text) async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return;
+  }
+  try {
+    await _methodChannel.invokeMethod('markNativeClipboardKnown', {
+      'text': text,
+    });
+  } catch (_) {}
+}
+
+Future<bool> openShizukuAppAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('openShizukuApp') ?? false;
+  } catch (e) {
+    _logger.warning('Could not open Shizuku app', e);
+    return false;
+  }
+}
+
+Future<bool> openBatteryOptimizationSettingsAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('openBatteryOptimizationSettings') ?? false;
+  } catch (e) {
+    _logger.warning('Could not open battery optimization settings', e);
+    return false;
+  }
+}
+
+/// Consumes any clipboard text captured during a cold-start quick-push trigger.
+Future<String?> consumePendingQuickPushClipboardAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return null;
+  }
+  try {
+    return await _methodChannel.invokeMethod<String>('consumePendingQuickPushClipboard');
+  } catch (e) {
+    _logger.warning('Could not consume pending quick push clipboard', e);
+    return null;
+  }
+}
+
+/// Enables or disables the silent persistent Android quick-push notification.
+Future<bool> setQuickPushNotificationAndroid(bool enabled) async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('setQuickPushNotification', {
+          'enabled': enabled,
+        }) ??
+        false;
+  } catch (e) {
+    _logger.warning('Could not update quick push notification', e);
+    return false;
+  }
+}
+
+/// Shows a brief native Toast on Android (works even when the app is backgrounded).
+Future<void> showToastAndroid(String message) async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return;
+  }
+  try {
+    await _methodChannel.invokeMethod('showToast', {
+      'message': message,
+    });
+  } catch (e) {
+    _logger.warning('Could not show toast', e);
+  }
+}
+
 @MappableClass()
 class PickDirectoryResult with PickDirectoryResultMappable {
   final String directoryUri;

@@ -165,6 +165,22 @@ pub struct InfoResponseDtoV2 {
     pub download: bool,
 }
 
+/// Rmsend LAN clipboard sync request DTO.
+///
+/// Sent to POST /api/rmsend/v1/clipboard over mandatory mutual TLS.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardSyncDtoV2 {
+    /// Unique message identifier used for deduplication across LAN and channel delivery.
+    pub message_id: String,
+
+    /// Sender display alias.
+    pub alias: String,
+
+    /// Plaintext clipboard content (non-empty, max 48 KiB UTF-8).
+    pub text: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

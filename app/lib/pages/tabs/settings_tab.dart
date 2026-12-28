@@ -10,12 +10,14 @@ import 'package:localsend_app/pages/changelog_page.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/privacy_policy_page.dart';
+import 'package:localsend_app/pages/server_profiles_page.dart';
 import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
+import 'package:localsend_app/provider/server_profiles_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/provider/version_provider.dart';
@@ -93,6 +95,7 @@ class _SettingsTabState extends State<SettingsTab> {
         final msgState = ref.watch(channelMessagesProvider);
         final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
         final channels = ref.watch(channelsProvider);
+        final serverProfiles = ref.watch(serverProfilesProvider);
         final versionAsync = ref.watch(versionProvider);
         final allExpanded = _expandedGroups.length == _SettingsGroup.values.length;
 
@@ -430,7 +433,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 _CollapsibleSettingsSection(
                   icon: Icons.cloud_outlined,
                   title: '公网频道与服务',
-                  summary: '已配置 ${channels.length} 个公网频道 · 自建部署指南',
+                  summary: '已配置 ${channels.length} 个频道 · ${serverProfiles.length} 台服务器',
                   expanded: _expandedGroups.contains(_SettingsGroup.channels),
                   onToggle: () => _toggleGroup(_SettingsGroup.channels),
                   children: _withDividers([
@@ -439,6 +442,14 @@ class _SettingsTabState extends State<SettingsTab> {
                       valueText: '${channels.length} 个频道',
                       onTap: () {
                         ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels));
+                      },
+                    ),
+                    _NavigationSettingRow(
+                      label: '服务器管理',
+                      description: '管理自建信令服务器、测试连接与加密备份复原',
+                      valueText: '${serverProfiles.length} 台服务器',
+                      onTap: () async {
+                        await context.push(() => const ServerProfilesPage());
                       },
                     ),
                     _NavigationSettingRow(

@@ -11,6 +11,8 @@ import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/model/persistence/favorite_device.dart';
 import 'package:localsend_app/model/persistence/quick_save_mode.dart';
 import 'package:localsend_app/model/persistence/receive_history_entry.dart';
+import 'package:localsend_app/model/persistence/server_profile.dart';
+import 'package:localsend_app/model/persistence/trusted_lan_clipboard_device.dart';
 import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/provider/window_dimensions_provider.dart';
 import 'package:localsend_app/util/alias_generator.dart';
@@ -55,6 +57,12 @@ const _autoClipboardSync = 'ls_auto_clipboard_sync';
 const _syncClipboardOnResume = 'ls_sync_clipboard_on_resume';
 const _autoCopyIncomingClipboard = 'ls_auto_copy_incoming_clipboard';
 const _channelMessages = 'ls_channel_messages';
+const _trustedLanClipboardDevices = 'ls_trusted_lan_clipboard_devices';
+const _clipboardQuickPushNotification = 'ls_clipboard_quick_push_notification';
+const _shizukuBackgroundClipboard = 'ls_shizuku_background_clipboard';
+const _serverProfiles = 'ls_server_profiles';
+const _serverProfilesMigrated = 'ls_server_profiles_migrated';
+const _lastServerProfileId = 'ls_last_server_profile_id';
 
 // Received file history
 const _receiveHistory = 'ls_receive_history';
@@ -337,6 +345,88 @@ class PersistenceService {
       _channelMessages,
       messages.where((m) => !m.isClipboard).map((m) => jsonEncode(m.toJson())).toList(),
     );
+  }
+
+  List<TrustedLanClipboardDevice> getTrustedLanClipboardDevices() {
+    final rawList = _prefs.getStringList(_trustedLanClipboardDevices) ?? [];
+    final result = <TrustedLanClipboardDevice>[];
+    for (final entry in rawList) {
+      try {
+        final decoded = jsonDecode(entry);
+        if (decoded is Map<String, dynamic>) {
+          result.add(TrustedLanClipboardDevice.fromJson(decoded));
+        }
+      } catch (e) {
+        _logger.warning('Skipping malformed trusted LAN clipboard device entry', e);
+      }
+    }
+    return result;
+  }
+
+  Future<void> setTrustedLanClipboardDevices(List<TrustedLanClipboardDevice> devices) async {
+    await _prefs.setStringList(
+      _trustedLanClipboardDevices,
+      devices.map((d) => jsonEncode(d.toJson())).toList(),
+    );
+  }
+
+  bool isClipboardQuickPushNotificationEnabled() {
+    return _prefs.getBool(_clipboardQuickPushNotification) ?? false;
+  }
+
+  Future<void> setClipboardQuickPushNotificationEnabled(bool enabled) async {
+    await _prefs.setBool(_clipboardQuickPushNotification, enabled);
+  }
+
+  bool isShizukuBackgroundClipboardEnabled() {
+    return _prefs.getBool(_shizukuBackgroundClipboard) ?? false;
+  }
+
+  Future<void> setShizukuBackgroundClipboardEnabled(bool enabled) async {
+    await _prefs.setBool(_shizukuBackgroundClipboard, enabled);
+  }
+
+  List<ServerProfile> getServerProfiles() {
+    final rawList = _prefs.getStringList(_serverProfiles) ?? [];
+    final result = <ServerProfile>[];
+    for (final entry in rawList) {
+      try {
+        final decoded = jsonDecode(entry);
+        if (decoded is Map<String, dynamic>) {
+          result.add(ServerProfile.fromJson(decoded));
+        }
+      } catch (e) {
+        _logger.warning('Skipping malformed server profile entry', e);
+      }
+    }
+    return result;
+  }
+
+  Future<void> setServerProfiles(List<ServerProfile> profiles) async {
+    await _prefs.setStringList(
+      _serverProfiles,
+      profiles.map((p) => jsonEncode(p.toJson())).toList(),
+    );
+  }
+
+  bool isServerProfilesMigrated() {
+    return _prefs.getBool(_serverProfilesMigrated) ?? false;
+  }
+
+  Future<void> setServerProfilesMigrated(bool value) async {
+    await _prefs.setBool(_serverProfilesMigrated, value);
+  }
+
+  String? getLastServerProfileId() {
+    return _prefs.getString(_lastServerProfileId);
+  }
+
+  Future<void> setLastServerProfileId(String? id) async {
+    if (id == null || id.isEmpty) {
+      await _prefs.remove(_lastServerProfileId);
+    } else {
+      await _prefs.setString(_lastServerProfileId, id);
+    }
   }
 
   List<ReceiveHistoryEntry> getReceiveHistory() {

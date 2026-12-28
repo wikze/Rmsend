@@ -4,22 +4,31 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/model/persistence/color_mode.dart';
+import 'package:localsend_app/model/persistence/favorite_device.dart';
+import 'package:localsend_app/model/persistence/server_profile.dart';
+import 'package:localsend_app/model/persistence/trusted_lan_clipboard_device.dart';
 import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_vm.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
+import 'package:localsend_app/provider/logging/discovery_logs_provider.dart';
+import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_app/provider/server_profiles_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/provider/trusted_lan_clipboard_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/provider/version_provider.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/device_info_result.dart';
+import 'package:localsend_isolates/model/stored_security_context.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
 class _FakePersistenceService extends Fake implements PersistenceService {
@@ -69,6 +78,53 @@ class _FakePersistenceService extends Fake implements PersistenceService {
 
   @override
   Future<void> setChannelMessages(List<ChannelTextMessage> messages) async {}
+
+  @override
+  List<TrustedLanClipboardDevice> getTrustedLanClipboardDevices() => const [];
+
+  @override
+  Future<void> setTrustedLanClipboardDevices(List<TrustedLanClipboardDevice> devices) async {}
+
+  @override
+  bool isClipboardQuickPushNotificationEnabled() => false;
+
+  @override
+  Future<void> setClipboardQuickPushNotificationEnabled(bool enabled) async {}
+
+  @override
+  bool isShizukuBackgroundClipboardEnabled() => false;
+
+  @override
+  Future<void> setShizukuBackgroundClipboardEnabled(bool enabled) async {}
+
+  @override
+  List<FavoriteDevice> getFavorites() => const [];
+
+  @override
+  List<ServerProfile> getServerProfiles() => const [];
+
+  @override
+  Future<void> setServerProfiles(List<ServerProfile> profiles) async {}
+
+  @override
+  bool isServerProfilesMigrated() => true;
+
+  @override
+  Future<void> setServerProfilesMigrated(bool value) async {}
+
+  @override
+  String? getLastServerProfileId() => null;
+
+  @override
+  Future<void> setLastServerProfileId(String? id) async {}
+
+  @override
+  StoredSecurityContext getSecurityContext() => const StoredSecurityContext(
+    privateKey: 'test-key',
+    publicKey: 'test-pub',
+    certificate: 'test-cert',
+    certificateHash: 'TEST-OWN-FP',
+  );
 }
 
 class _FakeSettingsService extends SettingsService {
@@ -182,11 +238,23 @@ Future<void> _pumpSettingsTab(WidgetTester tester, {required Size size}) async {
     RefenaScope(
       overrides: [
         persistenceProvider.overrideWithValue(persistence),
+        favoritesProvider.overrideWithNotifier((ref) => FavoritesService(persistence)),
+        nearbyDevicesProvider.overrideWithNotifier(
+          (ref) => NearbyDevicesService(
+            isolateController: _FakeIsolateController(),
+            favoriteService: FavoritesService(persistence),
+            discoveryLogs: DiscoveryLogger(),
+          ),
+        ),
         settingsProvider.overrideWithNotifier((ref) => _FakeSettingsService(persistence)),
         settingsTabControllerProvider.overrideWithNotifier((ref) => _TestSettingsTabController(persistence)),
         channelsProvider.overrideWithNotifier((ref) => ChannelsService(persistence, ref)),
         channelMessagesProvider.overrideWithNotifier((ref) => ChannelMessagesService(persistence)),
         syncClipboardOnResumeProvider.overrideWithNotifier((ref) => SyncClipboardOnResumeNotifier(persistence)),
+        trustedLanClipboardProvider.overrideWithNotifier((ref) => TrustedLanClipboardNotifier(persistence)),
+        clipboardQuickPushNotificationProvider.overrideWithNotifier((ref) => ClipboardQuickPushNotificationNotifier(persistence)),
+        shizukuBackgroundClipboardProvider.overrideWithNotifier((ref) => ShizukuBackgroundClipboardNotifier(persistence)),
+        serverProfilesProvider.overrideWithNotifier((ref) => ServerProfilesNotifier(persistence, ref)),
         tvProvider.overrideWithValue(false),
         versionProvider.overrideWithFuture((ref) async => VersionData(version: '1.20.0', buildNumber: '68')),
       ],
@@ -228,7 +296,7 @@ void main() {
 
     expect(find.text('打开 / 切回应用时自动同步'), findsOneWidget);
     expect(find.text('持续定时监听剪贴板（每 1.2 秒）'), findsOneWidget);
-    expect(find.text('自动写入收到的私人剪贴板'), findsOneWidget);
+    expect(find.text('自动写入收到的剪贴板'), findsOneWidget);
     expect(find.text('立即推送本机剪贴板'), findsOneWidget);
 
     await tester.tap(find.text('文件接收与发送'));

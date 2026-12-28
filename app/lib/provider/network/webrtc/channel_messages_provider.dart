@@ -7,15 +7,19 @@ import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
+import 'package:localsend_app/provider/http_provider.dart';
+import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
+import 'package:localsend_app/provider/trusted_lan_clipboard_provider.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/crypto.dart' as crypto;
+import 'package:localsend_isolates/rust/api/model.dart' show ProtocolType;
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:uuid/uuid.dart';
@@ -251,6 +255,7 @@ Future<String?> sendChannelTextMessage({
   required String channelConfigId,
   required String text,
   required ChannelMessageKind kind,
+  String? messageId,
   String? targetSignalingId,
   String? targetFingerprint,
   bool storeOffline = true,
@@ -297,13 +302,13 @@ Future<String?> sendChannelTextMessage({
     payload = sealed.payload;
   }
 
-  final messageId = _uuid.v4();
+  final resolvedMessageId = messageId ?? _uuid.v4();
   final now = DateTime.now();
 
   try {
     await connection.sendRelayText(
       message: WsClientRelayTextMessage(
-        messageId: UuidValue.fromString(messageId),
+        messageId: UuidValue.fromString(resolvedMessageId),
         target: targetSignalingId != null ? UuidValue.fromString(targetSignalingId) : null,
         targetToken: targetFingerprint,
         kind: kind,
@@ -328,7 +333,7 @@ Future<String?> sendChannelTextMessage({
         .dispatch(
           AddChannelTextMessageAction(
             ChannelTextMessage(
-              id: messageId,
+              id: resolvedMessageId,
               channelConfigId: config.id,
               channelName: config.name,
               isPersonalChannel: config.isPersonal,
@@ -348,15 +353,139 @@ Future<String?> sendChannelTextMessage({
   return null;
 }
 
+/// Summary of a unified clipboard push across trusted LAN peers and personal channels.
+class ClipboardPushResult {
+  final int lanCount;
+  final int channelCount;
+  final String? errorMessage;
+
+  const ClipboardPushResult({
+    required this.lanCount,
+    required this.channelCount,
+    this.errorMessage,
+  });
+
+  int get totalCount => lanCount + channelCount;
+
+  String toSummary() {
+    if (errorMessage != null) {
+      return errorMessage!;
+    }
+    if (totalCount == 0) {
+      return '当前没有可达的信任设备或私人频道';
+    }
+    final parts = <String>[];
+    if (lanCount > 0) {
+      parts.add('$lanCount 台局域网设备');
+    }
+    if (channelCount > 0) {
+      parts.add('$channelCount 个私人频道');
+    }
+    return '已推送剪贴板至 ${parts.join('、')}';
+  }
+}
+
+/// Pushes [text] as a clipboard sync message to both explicitly trusted LAN
+/// devices (HTTPS mTLS only) and connected personal channels, sharing a single
+/// [messageId] so dual-reachable peers deduplicate seamlessly.
+Future<ClipboardPushResult> pushClipboardToTargets({
+  required Ref ref,
+  required String text,
+}) async {
+  if (text.trim().isEmpty) {
+    return const ClipboardPushResult(lanCount: 0, channelCount: 0, errorMessage: '内容不能为空');
+  }
+  if (utf8.encode(text).length > maxChannelTextUtf8Bytes) {
+    return const ClipboardPushResult(
+      lanCount: 0,
+      channelCount: 0,
+      errorMessage: '文本超过 ${maxChannelTextUtf8Bytes ~/ 1024}KB 上限',
+    );
+  }
+
+  final messageId = _uuid.v4();
+  final channelCount = await pushClipboardToPersonalChannels(ref: ref, text: text, messageId: messageId);
+  final lanCount = await _pushClipboardToTrustedLanDevices(ref: ref, text: text, messageId: messageId);
+  return ClipboardPushResult(lanCount: lanCount, channelCount: channelCount);
+}
+
+Future<int> _pushClipboardToTrustedLanDevices({
+  required Ref ref,
+  required String text,
+  required String messageId,
+}) async {
+  final trustedDevices = ref.read(trustedLanClipboardProvider);
+  if (trustedDevices.isEmpty) {
+    return 0;
+  }
+
+  final ownAlias = ref.read(deviceFullInfoProvider).alias;
+  final ownFingerprint = ref.read(securityProvider).certificateHash.toUpperCase();
+  final nearbyDevices = ref.read(nearbyDevicesProvider).devices.values;
+  final httpCollection = ref.read(httpProvider);
+  final trustedNotifier = ref.notifier(trustedLanClipboardProvider);
+
+  final futures = trustedDevices.map((trusted) async {
+    if (trusted.fingerprint == ownFingerprint) {
+      return false;
+    }
+
+    Device? live;
+    for (final d in nearbyDevices) {
+      if (d.fingerprint.toUpperCase() == trusted.fingerprint && d.ip != null && d.https) {
+        live = d;
+        break;
+      }
+    }
+
+    final targetIp = live?.ip ?? trusted.lastIp;
+    final targetPort = live?.port ?? trusted.lastPort;
+    if (targetIp == null || targetIp.isEmpty || targetPort == null || targetPort <= 0) {
+      return false;
+    }
+
+    if (live != null) {
+      trustedNotifier.updateDeviceInfo(
+        fingerprint: trusted.fingerprint,
+        alias: live.alias,
+        ip: live.ip,
+        port: live.port,
+      );
+    }
+
+    try {
+      await httpCollection
+          .pinnedTo(trusted.fingerprint)
+          .sendClipboard(
+            protocol: ProtocolType.https,
+            ip: targetIp,
+            port: targetPort,
+            messageId: messageId,
+            alias: ownAlias,
+            text: text,
+          );
+      return true;
+    } catch (_) {
+      // Silently ignore offline peers, upstream LocalSend (404), or untrusted (403).
+      return false;
+    }
+  });
+
+  final results = await Future.wait(futures);
+  return results.where((ok) => ok).length;
+}
+
 /// Pushes [text] as a clipboard sync message to every currently connected personal channel.
 ///
 /// Returns the number of personal channels the clipboard was sent to.
 Future<int> pushClipboardToPersonalChannels({
   required Ref ref,
   required String text,
+  String? messageId,
 }) async {
   final channels = ref.read(channelsProvider);
   final connections = ref.read(signalingProvider).connections;
+  final sharedMessageId = messageId ?? _uuid.v4();
   var sentCount = 0;
 
   for (final config in channels) {
@@ -368,6 +497,7 @@ Future<int> pushClipboardToPersonalChannels({
       channelConfigId: config.id,
       text: text,
       kind: ChannelMessageKind.clipboard,
+      messageId: sharedMessageId,
       storeOffline: true,
     );
     if (error == null) {

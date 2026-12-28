@@ -173,3 +173,18 @@ pub fn decrypt_channel_text(
         .map_err(|_| anyhow::anyhow!("Invalid channel E2E key length (expected 32 bytes)"))?;
     localsend::crypto::channel::decrypt_channel_text(&key, &channel_id, &nonce, &payload)
 }
+
+/// Derives a scoped single-channel guest ticket from a server access token.
+pub fn derive_channel_ticket(server_token: String, channel_id: String) -> String {
+    localsend::crypto::channel::derive_channel_ticket(&server_token, &channel_id)
+}
+
+/// Encrypts a server profile JSON payload using a user-chosen security password.
+pub fn encrypt_server_config(password: String, plaintext: String) -> anyhow::Result<String> {
+    localsend::crypto::channel::encrypt_server_config(&password, &plaintext)
+}
+
+/// Decrypts an encrypted server profile JSON payload produced by [encrypt_server_config].
+pub fn decrypt_server_config(password: String, encoded: String) -> anyhow::Result<String> {
+    localsend::crypto::channel::decrypt_server_config(&password, &encoded)
+}

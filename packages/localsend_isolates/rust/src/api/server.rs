@@ -109,6 +109,17 @@ pub enum RsServerEvent {
         /// Description of the failure.
         error: String,
     },
+
+    /// A peer pushed clipboard text via `POST /api/rmsend/v1/clipboard` over
+    /// verified mutual TLS. Must be answered with [RsHttpServer::respond_clipboard_sync].
+    ClipboardSync {
+        request_id: String,
+        ip: String,
+        sender_fingerprint: String,
+        message_id: String,
+        alias: String,
+        text: String,
+    },
 }
 
 pub struct RsHttpServer {
@@ -119,6 +130,7 @@ pub struct RsHttpServer {
     web_event_rx: Mutex<Option<mpsc::Receiver<WebDownloadEvent>>>,
     pending_download_decisions: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     pending_downloads: Mutex<HashMap<(String, String), oneshot::Sender<FileContent>>>,
+    pending_clipboard_decisions: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     internal_event_rx: Mutex<Option<mpsc::Receiver<InternalEvent>>>,
 }
 
@@ -290,6 +302,7 @@ pub async fn start_server(
         web_event_rx: Mutex::new(web_event_rx),
         pending_download_decisions: Mutex::new(HashMap::new()),
         pending_downloads: Mutex::new(HashMap::new()),
+        pending_clipboard_decisions: Mutex::new(HashMap::new()),
         internal_event_rx: Mutex::new(internal_event_rx),
     })
 }
@@ -354,6 +367,9 @@ impl RsHttpServer {
                 break;
             }
         }
+
+        // Drop pending clipboard decision responders so requests don't wait until timeout.
+        self.pending_clipboard_decisions.lock().await.clear();
     }
 
     /// Returns whether the sink is still open.
@@ -434,6 +450,29 @@ impl RsHttpServer {
                 .is_ok(),
             ServerEventV2::ListenerFailed { error } => {
                 sink.add(RsServerEvent::ListenerFailed { error }).is_ok()
+            }
+            ServerEventV2::ClipboardSync {
+                request_id,
+                ip,
+                sender_fingerprint,
+                message_id,
+                alias,
+                text,
+                decision_tx,
+            } => {
+                self.pending_clipboard_decisions
+                    .lock()
+                    .await
+                    .insert(request_id.clone(), decision_tx);
+                sink.add(RsServerEvent::ClipboardSync {
+                    request_id,
+                    ip: ip.to_string(),
+                    sender_fingerprint,
+                    message_id,
+                    alias,
+                    text,
+                })
+                .is_ok()
             }
         }
     }
@@ -658,6 +697,26 @@ impl RsHttpServer {
             .lock()
             .await
             .remove(&(session_id, file_id));
+    }
+
+    /// Answers a pending [RsServerEvent::ClipboardSync] event.
+    /// Passing `true` confirms the sender fingerprint is trusted (200 OK);
+    /// passing `false` rejects the request (403 Forbidden).
+    /// Silently succeeds if the request already timed out or ended.
+    pub async fn respond_clipboard_sync(
+        &self,
+        request_id: String,
+        accept: bool,
+    ) -> anyhow::Result<()> {
+        if let Some(decision_tx) = self
+            .pending_clipboard_decisions
+            .lock()
+            .await
+            .remove(&request_id)
+        {
+            let _ = decision_tx.send(accept);
+        }
+        Ok(())
     }
 
     /// Cancels the active upload session, e.g. because the user aborted the

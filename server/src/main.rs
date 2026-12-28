@@ -585,4 +585,66 @@ mod tests {
             .expect("expected client to transparently fall back to ?a=/?k= query auth");
         assert_eq!(conn.client.alias, "PC");
     }
+
+    #[tokio::test]
+    async fn scoped_channel_ticket_allows_matching_channel_and_blocks_others() {
+        let mut config = ServerConfig::default();
+        config.server_access_token = Some("master-secret-token".to_string());
+        let addr = spawn_server(config).await;
+        let uri = format!("ws://{addr}/v1/ws");
+
+        let ticket_a = localsend::crypto::channel::derive_channel_ticket("master-secret-token", "room-a");
+
+        // Ticket for room-a succeeds on room-a.
+        let ok_a = SignalingConnection::connect_with_channel(
+            &uri,
+            &peer_info("Guest", "tok-guest"),
+            Some(&ChannelAuth {
+                channel_id: "room-a".to_string(),
+                auth_token: None,
+                server_token: Some(ticket_a.clone()),
+            }),
+        )
+        .await;
+        assert!(ok_a.is_ok(), "scoped ticket should allow matching channel");
+
+        // Same ticket fails on room-b.
+        let err_b = SignalingConnection::connect_with_channel(
+            &uri,
+            &peer_info("Guest", "tok-guest"),
+            Some(&ChannelAuth {
+                channel_id: "room-b".to_string(),
+                auth_token: None,
+                server_token: Some(ticket_a.clone()),
+            }),
+        )
+        .await;
+        assert!(err_b.is_err(), "scoped ticket must not allow a different channel");
+
+        // Same ticket fails on legacy IP room (no channel ID).
+        let err_legacy = SignalingConnection::connect_with_channel(
+            &uri,
+            &peer_info("Guest", "tok-guest"),
+            Some(&ChannelAuth {
+                channel_id: String::new(),
+                auth_token: None,
+                server_token: Some(ticket_a),
+            }),
+        )
+        .await;
+        assert!(err_legacy.is_err(), "scoped ticket must not allow legacy IP room");
+
+        // Full master token still works on room-b.
+        let ok_master = SignalingConnection::connect_with_channel(
+            &uri,
+            &peer_info("Owner", "tok-owner"),
+            Some(&ChannelAuth {
+                channel_id: "room-b".to_string(),
+                auth_token: None,
+                server_token: Some("master-secret-token".to_string()),
+            }),
+        )
+        .await;
+        assert!(ok_master.is_ok(), "master token should access any channel");
+    }
 }

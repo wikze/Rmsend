@@ -87,6 +87,12 @@ abstract class RsHttpServer implements RustOpaqueInterface {
   /// hot restart), so this call does not keep the server alive forever.
   Stream<RsServerEvent> listen();
 
+  /// Answers a pending [RsServerEvent::ClipboardSync] event.
+  /// Passing `true` confirms the sender fingerprint is trusted (200 OK);
+  /// passing `false` rejects the request (403 Forbidden).
+  /// Silently succeeds if the request already timed out or ended.
+  Future<void> respondClipboardSync({required String requestId, required bool accept});
+
   /// Answers the pending [RsServerEvent::WebFileDownload] event with the source
   /// the file content should be read from (either a path or a file descriptor).
   ///
@@ -264,6 +270,17 @@ sealed class RsServerEvent with _$RsServerEvent {
     /// Description of the failure.
     required String error,
   }) = RsServerEvent_ListenerFailed;
+
+  /// A peer pushed clipboard text via `POST /api/rmsend/v1/clipboard` over
+  /// verified mutual TLS. Must be answered with [RsHttpServer::respond_clipboard_sync].
+  const factory RsServerEvent.clipboardSync({
+    required String requestId,
+    required String ip,
+    required String senderFingerprint,
+    required String messageId,
+    required String alias,
+    required String text,
+  }) = RsServerEvent_ClipboardSync;
 }
 
 enum SessionEndReasonV2 {

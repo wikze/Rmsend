@@ -1,8 +1,10 @@
 use super::{ClientError, ResponseExt, ResultWithPublicKey};
+use crate::http::client::scoped_host;
 use crate::http::client::url::{ApiVersion, TargetUrl};
 use crate::http::dto_v2::{
-    InfoResponseDtoV2, PrepareDownloadResponseDtoV2, PrepareUploadRequestDtoV2,
-    PrepareUploadResponseDtoV2, PrepareUploadResultV2, RegisterDtoV2, RegisterResponseDtoV2,
+    ClipboardSyncDtoV2, InfoResponseDtoV2, PrepareDownloadResponseDtoV2,
+    PrepareUploadRequestDtoV2, PrepareUploadResponseDtoV2, PrepareUploadResultV2, RegisterDtoV2,
+    RegisterResponseDtoV2,
 };
 use crate::model::discovery::ProtocolType;
 use futures_util::StreamExt;
@@ -312,6 +314,47 @@ impl LsHttpClientV2 {
         .to_string();
 
         self.client.post(&url).send().await?;
+
+        Ok(())
+    }
+
+    /// Pushes clipboard text to a trusted Rmsend peer over mutual TLS.
+    ///
+    /// POST /api/rmsend/v1/clipboard
+    pub async fn send_clipboard(
+        &self,
+        protocol: ProtocolType,
+        ip: &str,
+        port: u16,
+        dto: ClipboardSyncDtoV2,
+    ) -> Result<(), ClientError> {
+        if protocol != ProtocolType::Https {
+            return Err(ClientError::Other(anyhow::anyhow!(
+                "Clipboard sync requires HTTPS"
+            )));
+        }
+
+        let host = match scoped_host::encode(ip) {
+            Some(encoded) => encoded,
+            None => match ip.contains(':') {
+                true => format!("[{ip}]"),
+                false => ip.to_string(),
+            },
+        };
+        let url = format!("https://{host}:{port}/api/rmsend/v1/clipboard");
+
+        let res = self
+            .client
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(5))
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_string(&dto)?)
+            .send()
+            .await?;
+
+        if res.status() != StatusCode::OK {
+            return res.into_error().await;
+        }
 
         Ok(())
     }

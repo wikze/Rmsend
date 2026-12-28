@@ -122,6 +122,13 @@ class HttpServerService {
     await _requireServer().failFileDownload(sessionId: sessionId, fileId: fileId);
   }
 
+  /// Answers a pending LAN clipboard sync request.
+  /// Passing `true` confirms the sender certificate fingerprint is trusted (200 OK);
+  /// passing `false` rejects the request (403 Forbidden).
+  Future<void> respondClipboardSync({required String requestId, required bool accept}) async {
+    await _requireServer().respondClipboardSync(requestId: requestId, accept: accept);
+  }
+
   /// Stops the server. The event stream returned by [start] will end.
   /// Completes once the port is released and can be bound again.
   Future<void> stop() async {

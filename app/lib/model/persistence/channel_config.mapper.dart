@@ -92,6 +92,19 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
     opt: true,
     def: '',
   );
+  static String? _$serverProfileId(ChannelConfig v) => v.serverProfileId;
+  static const Field<ChannelConfig, String> _f$serverProfileId = Field(
+    'serverProfileId',
+    _$serverProfileId,
+    opt: true,
+  );
+  static String _$transport(ChannelConfig v) => v.transport;
+  static const Field<ChannelConfig, String> _f$transport = Field(
+    'transport',
+    _$transport,
+    opt: true,
+    def: 'ws',
+  );
 
   @override
   final MappableFields<ChannelConfig> fields = const {
@@ -107,6 +120,8 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
     #turnUrl: _f$turnUrl,
     #turnUsername: _f$turnUsername,
     #turnCredential: _f$turnCredential,
+    #serverProfileId: _f$serverProfileId,
+    #transport: _f$transport,
   };
 
   static ChannelConfig _instantiate(DecodingData data) {
@@ -123,6 +138,8 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
       turnUrl: data.dec(_f$turnUrl),
       turnUsername: data.dec(_f$turnUsername),
       turnCredential: data.dec(_f$turnCredential),
+      serverProfileId: data.dec(_f$serverProfileId),
+      transport: data.dec(_f$transport),
     );
   }
 
@@ -202,6 +219,8 @@ abstract class ChannelConfigCopyWith<$R, $In extends ChannelConfig, $Out>
     String? turnUrl,
     String? turnUsername,
     String? turnCredential,
+    String? serverProfileId,
+    String? transport,
   });
   ChannelConfigCopyWith<$R2, $In, $Out2> $chain<$R2, $Out2>(Then<$Out2, $R2> t);
 }
@@ -235,6 +254,8 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
     String? turnUrl,
     String? turnUsername,
     String? turnCredential,
+    Object? serverProfileId = $none,
+    String? transport,
   }) => $apply(
     FieldCopyWithData({
       if (id != null) #id: id,
@@ -249,6 +270,8 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
       if (turnUrl != null) #turnUrl: turnUrl,
       if (turnUsername != null) #turnUsername: turnUsername,
       if (turnCredential != null) #turnCredential: turnCredential,
+      if (serverProfileId != $none) #serverProfileId: serverProfileId,
+      if (transport != null) #transport: transport,
     }),
   );
   @override
@@ -265,6 +288,8 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
     turnUrl: data.get(#turnUrl, or: $value.turnUrl),
     turnUsername: data.get(#turnUsername, or: $value.turnUsername),
     turnCredential: data.get(#turnCredential, or: $value.turnCredential),
+    serverProfileId: data.get(#serverProfileId, or: $value.serverProfileId),
+    transport: data.get(#transport, or: $value.transport),
   );
 
   @override

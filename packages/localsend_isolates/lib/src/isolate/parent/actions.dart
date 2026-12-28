@@ -592,6 +592,40 @@ class IsolateHttpServerFailFileDownloadAction extends ReduxAction<IsolateControl
   }
 }
 
+/// Answers a pending [HttpServerClipboardSyncEvent] with whether the sender's
+/// verified mTLS certificate fingerprint is trusted.
+class IsolateHttpServerClipboardSyncDecisionAction extends ReduxAction<IsolateController, ParentIsolateState> {
+  final String requestId;
+  final bool accept;
+
+  IsolateHttpServerClipboardSyncDecisionAction({
+    required this.requestId,
+    required this.accept,
+  });
+
+  @override
+  ParentIsolateState reduce() {
+    final connection = state.httpServer;
+    if (connection == null) {
+      throw StateError('httpServer is not initialized');
+    }
+
+    connection.sendToIsolate(
+      SendToIsolateData(
+        syncState: null,
+        data: IsolateTask(
+          data: HttpServerClipboardSyncDecisionTask(
+            requestId: requestId,
+            accept: accept,
+          ),
+        ),
+      ),
+    );
+
+    return state;
+  }
+}
+
 extension _DiscoveryStreamExt on Stream<DiscoveryResult> {
   /// Unwraps the [DiscoveryEventResult]s of the listen stream.
   Stream<DiscoveryEvent> toEventStream() {

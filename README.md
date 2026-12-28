@@ -1,7 +1,7 @@
 # Rmsend
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v1.20.0-teal.svg)](app/assets/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.21.0-teal.svg)](app/assets/CHANGELOG.md)
 [![Build](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml/badge.svg)](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml)
 [![Based on LocalSend](https://img.shields.io/badge/Based_on-LocalSend_v1.19.2-orange.svg)](https://github.com/localsend/localsend)
 
@@ -19,7 +19,10 @@
 | --- | --- |
 | **局域网 / 公网双模式** | 「发送」页清晰拆分为 **局域网 / 公网** 两个视图；同一设备同时在局域网和公网在线时，默认**优先走局域网直连省流量**，也支持手动切换「强制走公网」。 |
 | **100% 兼容原版 LocalSend** | 保持相同端口 `53317`、组播地址（`224.0.0.167` / `ff12::fd3a:e420`）与 v2 HTTP mTLS 协议，可与官方 LocalSend 局域网直接互传文件；同时采用独立包名/数据目录（`org.rmsend.rmsend_app`、`rmsend_app.exe`），可与原版并存安装。 |
-| **密码保护的多频道公网传输** | 支持同时配置多个自建服务器或朋友分享的频道（`serverUrl + channelId + password`）；通过 `PBKDF2-HMAC-SHA256` + `HKDF-SHA256` 派生鉴权（通过 `X-Channel-Auth` / `Authorization: Bearer` 请求头传输，不暴露在 URL 日志中）与 `ChaCha20-Poly1305` 端到端加密密钥。 |
+| **免服务器公共信令 + 2MB 托底** | 无服务器用户可直接选择「免服务器」模式（公共 MQTT over WSS 多节点故障切换，强制密码 + 哈希隐藏 Topic + 全帧 `ChaCha20-Poly1305` 端到端加密）；文件优先 WebRTC P2P 直连，仅打洞失败且 **≤ 2MB** 时自动加密信令托底。 |
+| **局域网信任剪贴板 & 后台同步** | 支持不加入任何频道时在**已信任的局域网设备**间同步剪贴板（强制双向 mTLS 证书指纹校验，拒绝明文 HTTP，与私人频道共享 `messageId` 去重）；Android 新增下拉「推送剪贴板」磁贴、可选常驻快捷推送通知及可选 **Shizuku 后台自动监听**。 |
+| **服务器档案、防蹭网票据与一键导入** | 「频道」页与「设置」页内置「服务器管理」：一次配置可无限复用、实时「测试连接」、修改一键同步关联频道；分享给朋友默认仅签发**单频道受限访客票据**（`tkt_`），导出整台服务器支持安全密码加密（`rmsend://server?e=...`）；教程与 AI 提示词支持配置串一键导入。 |
+| **密码保护的多频道公网传输** | 支持同时配置多个自建服务器、免服务器公共频道或朋友分享的频道（`serverUrl + channelId + password`）；通过 `PBKDF2-HMAC-SHA256` + `HKDF-SHA256` 派生鉴权（通过 `X-Channel-Auth` / `Authorization: Bearer` 请求头传输，不暴露在 URL 日志中）与 `ChaCha20-Poly1305` 端到端加密密钥。 |
 | **WebRTC P2P + TURN 兜底** | 跨网传输优先尝试 STUN 打洞直连，失败自动回落到自建 `coturn` 中继；发送端显示实时速度/剩余时间并支持取消发送，收发双端接入前台保活通知；支持网络切换（Wi-Fi ↔ 5G）即时重连与**外网大文件提醒阈值**（默认 50MB，可设为 0 关闭）。 |
 | **按频道隔离的「聊天」页** | 每个公网频道拥有独立聊天室（含局域网会话），支持端到端加密短文本秒发免确认、按房间本地持久化与服务器内存级短时离线暂存、URL 高亮点击跳转、气泡一键复制与回形针直接发文件；桌面端支持 `Enter` 发送 / `Shift+Enter` 换行。 |
 | **隐私边界清晰的剪贴板同步** | 剪贴板同步**仅在「私人频道」生效**，共享频道与局域网在代码层硬性禁止。**默认关闭持续 1.2 秒轮询**（零后台定时器），支持按需开关；移动端默认开启「打开 / 切回前台自动同步」（适配小米 / HyperOS），并附带防循环回写保护与 Android 通知栏一键「复制」按钮。 |
@@ -70,7 +73,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `app/` | Flutter 客户端（`localsend_app`，版本 `1.20.0+68`）：UI、Refena 状态管理、平台通道与持久化 |
+| `app/` | Flutter 客户端（`localsend_app`，版本 `1.21.0+69`）：UI、Refena 状态管理、平台通道与持久化 |
 | `packages/localsend_isolates/` | Dart isolate 网络层与 `flutter_rust_bridge`（FRB）Rust 插件绑定 |
 | `packages/core/` | Rust 核心协议 crate（`localsend`）：HTTP v2、mTLS、组播、WebRTC、频道端到端加密 |
 | `server/` | 自建 WebSocket 信令服务（Axum `/v1/ws`），含多频道鉴权、密文转发与内存离线队列 |

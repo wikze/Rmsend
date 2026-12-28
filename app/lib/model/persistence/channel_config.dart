@@ -24,6 +24,8 @@ class ChannelConfig with ChannelConfigMappable {
   final String turnUrl;
   final String turnUsername;
   final String turnCredential;
+  final String? serverProfileId;
+  final String transport;
 
   const ChannelConfig({
     required this.id,
@@ -38,6 +40,8 @@ class ChannelConfig with ChannelConfigMappable {
     this.turnUrl = '',
     this.turnUsername = '',
     this.turnCredential = '',
+    this.serverProfileId,
+    this.transport = 'ws',
   });
 
   static bool isValidChannelId(String id) => _channelIdPattern.hasMatch(id.trim());
@@ -74,18 +78,25 @@ class ChannelConfig with ChannelConfigMappable {
   /// channel for friends never grants automatic clipboard sync permissions.
   /// When [includeTurn] is false, TURN relay credentials are omitted so shared
   /// links prefer direct P2P without exposing relay quotas.
-  String toShareUri({required bool includePersonalFlag, bool includeTurn = true}) {
+  /// When [overrideServerToken] is supplied, it replaces [serverToken] (used to
+  /// emit scoped single-channel guest tickets instead of the master token).
+  String toShareUri({
+    required bool includePersonalFlag,
+    bool includeTurn = true,
+    String? overrideServerToken,
+  }) {
     final payload = <String, dynamic>{
       'name': name,
       'serverUrl': serverUrl.trim(),
       'channelId': channelId.trim(),
       'password': password,
-      'serverToken': serverToken,
+      'serverToken': overrideServerToken ?? serverToken,
       'isPersonal': includePersonalFlag ? isPersonal : false,
       'stunServers': stunServers.map((e) => e.trim()).where((e) => e.isNotEmpty).toList(),
       'turnUrl': includeTurn ? turnUrl.trim() : '',
       'turnUsername': includeTurn ? turnUsername : '',
       'turnCredential': includeTurn ? turnCredential : '',
+      if (transport != 'ws') 'transport': transport,
     };
     final encoded = base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
     return 'rmsend://channel?d=$encoded';
@@ -122,6 +133,8 @@ class ChannelConfig with ChannelConfigMappable {
           : List<String>.from(defaultStunServers);
 
       final name = (map['name'] as String?)?.trim();
+      final rawTransport = (map['transport'] as String?)?.trim();
+      final transport = (rawTransport == 'mqtt') ? 'mqtt' : 'ws';
       return ChannelConfig(
         id: const Uuid().v4(),
         name: (name != null && name.isNotEmpty) ? name : channelId,
@@ -135,6 +148,8 @@ class ChannelConfig with ChannelConfigMappable {
         turnUrl: (map['turnUrl'] as String?)?.trim() ?? '',
         turnUsername: (map['turnUsername'] as String?) ?? '',
         turnCredential: (map['turnCredential'] as String?) ?? '',
+        serverProfileId: null,
+        transport: transport,
       );
     } catch (_) {
       return null;
@@ -175,5 +190,6 @@ class ChannelConfig with ChannelConfigMappable {
     turnUrl.trim(),
     turnUsername,
     turnCredential,
+    transport,
   ]);
 }

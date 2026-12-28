@@ -8,7 +8,9 @@ import 'package:localsend_app/model/state/server/web_share_state.dart';
 import 'package:localsend_app/provider/network/server/controller/receive_controller.dart';
 import 'package:localsend_app/provider/network/server/controller/send_controller.dart';
 import 'package:localsend_app/provider/network/server/server_utils.dart';
+import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/provider/trusted_lan_clipboard_provider.dart';
 import 'package:localsend_app/util/alias_generator.dart';
 import 'package:localsend_app/util/native/web_pages_loader.dart';
 import 'package:localsend_isolates/constants.dart';
@@ -368,7 +370,41 @@ class ServerService extends Notifier<ServerState?> {
       case HttpServerListenerFailedEvent():
         // ignore: discarded_futures
         _restartAfterListenerFailure(event.error);
+      case HttpServerClipboardSyncEvent():
+        // ignore: discarded_futures
+        _handleClipboardSync(event);
     }
+  }
+
+  Future<void> _handleClipboardSync(HttpServerClipboardSyncEvent event) async {
+    final trustedNotifier = ref.notifier(trustedLanClipboardProvider);
+    final accepted = trustedNotifier.isTrusted(event.senderFingerprint);
+    ref
+        .redux(parentIsolateProvider)
+        .dispatch(
+          IsolateHttpServerClipboardSyncDecisionAction(
+            requestId: event.requestId,
+            accept: accepted,
+          ),
+        );
+    if (!accepted) {
+      _logger.warning('Rejected LAN clipboard sync from untrusted fingerprint ${event.senderFingerprint} (${event.ip})');
+      return;
+    }
+    trustedNotifier.updateDeviceInfo(
+      fingerprint: event.senderFingerprint,
+      alias: event.alias,
+      ip: event.ip,
+    );
+    await ref
+        .read(clipboardSyncProvider)
+        .handleIncomingClipboard(
+          messageId: event.messageId,
+          senderAlias: event.alias,
+          text: event.text,
+          isOffline: false,
+          sourceTag: '局域网',
+        );
   }
 
   /// Restarts the server after its listening socket failed permanently,

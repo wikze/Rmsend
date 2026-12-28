@@ -5,11 +5,11 @@ use futures_util::StreamExt;
 use localsend::crypto::cert::fingerprint_from_cert_der;
 use localsend::crypto::hash::sha256_hex;
 use localsend::http::client::{ClientError, LsHttpClient, LsHttpClientV2};
-use localsend::http::dto_v2::{PrepareUploadRequestDtoV2, RegisterDtoV2};
+use localsend::http::dto_v2::{ClipboardSyncDtoV2, PrepareUploadRequestDtoV2, RegisterDtoV2};
 use localsend::http::server::common::save::FileUploadTarget;
 use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2, SessionEndReasonV2};
 use localsend::http::server::web::WebConfig;
-use localsend::http::server::{start_with_port, ServerConfigV2};
+use localsend::http::server::{start_with_port, ServerConfigV2, TlsConfig};
 use localsend::http::state::ClientInfo;
 use localsend::model::discovery::ProtocolType;
 use localsend::model::transfer::{FileContent, FileDto, FileMetadata};
@@ -119,6 +119,9 @@ async fn start_test_server_with_verification(
                     ServerEventV2::PrepareUploadAborted { .. } => {}
                     ServerEventV2::CancelReceived { .. } => {}
                     ServerEventV2::ListenerFailed { .. } => {}
+                    ServerEventV2::ClipboardSync { decision_tx, .. } => {
+                        let _ = decision_tx.send(false);
+                    }
                 }
             }
         }
@@ -1551,4 +1554,156 @@ async fn test_oversized_json_body_is_refused() {
             .unwrap();
         assert_eq!(response.status().as_u16(), 413, "{route}");
     }
+}
+
+async fn start_clipboard_tls_server(
+    trusted_fps: Vec<String>,
+) -> (
+    u16,
+    String,
+    Arc<Mutex<Vec<(String, String, String, String)>>>,
+    oneshot::Sender<()>,
+) {
+    let server_cert = localsend::crypto::cert::generate_self_signed().unwrap();
+    let received: Arc<Mutex<Vec<(String, String, String, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let (event_tx, mut event_rx) = mpsc::channel::<ServerEventV2>(16);
+
+    tokio::spawn({
+        let received = received.clone();
+        async move {
+            while let Some(event) = event_rx.recv().await {
+                if let ServerEventV2::ClipboardSync {
+                    sender_fingerprint,
+                    message_id,
+                    alias,
+                    text,
+                    decision_tx,
+                    ..
+                } = event
+                {
+                    let accepted = trusted_fps
+                        .iter()
+                        .any(|fp| fp.eq_ignore_ascii_case(&sender_fingerprint));
+                    if accepted {
+                        received
+                            .lock()
+                            .await
+                            .push((sender_fingerprint, message_id, alias, text));
+                    }
+                    let _ = decision_tx.send(accepted);
+                }
+            }
+        }
+    });
+
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let handle = start_with_port(
+        0,
+        Some(TlsConfig {
+            cert: server_cert.certificate_pem,
+            private_key: server_cert.private_key_pem,
+        }),
+        ClientInfo {
+            alias: "Clipboard Server".to_string(),
+            version: "2.2".to_string(),
+            device_model: Some("Rust".to_string()),
+            device_type: None,
+            token: server_cert.fingerprint.clone(),
+        },
+        None,
+        Some(ServerConfigV2 {
+            pin: None,
+            verify_checksums: true,
+            event_tx,
+        }),
+        WebConfig::default(),
+        stop_rx,
+    )
+    .await
+    .expect("Failed to start TLS clipboard server");
+
+    (handle.port(), server_cert.fingerprint, received, stop_tx)
+}
+
+#[tokio::test]
+async fn clipboard_sync_mtls_trusted_succeeds() {
+    let client_cert = localsend::crypto::cert::generate_self_signed().unwrap();
+    let (port, server_fp, received, _stop_tx) =
+        start_clipboard_tls_server(vec![client_cert.fingerprint.clone()]).await;
+
+    let client = LsHttpClientV2::try_new(
+        &client_cert.private_key_pem,
+        &client_cert.certificate_pem,
+        Some(server_fp),
+        None,
+    )
+    .unwrap();
+
+    client
+        .send_clipboard(
+            ProtocolType::Https,
+            "127.0.0.1",
+            port,
+            ClipboardSyncDtoV2 {
+                message_id: "msg-1".to_string(),
+                alias: "Phone".to_string(),
+                text: "hello from lan".to_string(),
+            },
+        )
+        .await
+        .expect("trusted mTLS clipboard sync should succeed");
+
+    let items = received.lock().await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].0, client_cert.fingerprint);
+    assert_eq!(items[0].1, "msg-1");
+    assert_eq!(items[0].2, "Phone");
+    assert_eq!(items[0].3, "hello from lan");
+}
+
+#[tokio::test]
+async fn clipboard_sync_mtls_untrusted_returns_403() {
+    let client_cert = localsend::crypto::cert::generate_self_signed().unwrap();
+    let (port, server_fp, received, _stop_tx) = start_clipboard_tls_server(Vec::new()).await;
+
+    let client = LsHttpClientV2::try_new(
+        &client_cert.private_key_pem,
+        &client_cert.certificate_pem,
+        Some(server_fp),
+        None,
+    )
+    .unwrap();
+
+    let result = client
+        .send_clipboard(
+            ProtocolType::Https,
+            "127.0.0.1",
+            port,
+            ClipboardSyncDtoV2 {
+                message_id: "msg-2".to_string(),
+                alias: "Stranger".to_string(),
+                text: "blocked".to_string(),
+            },
+        )
+        .await;
+
+    assert_status(result, 403);
+    assert!(received.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn clipboard_sync_rejects_plain_http() {
+    let server = start_test_server(None, true, None).await;
+    let url = format!("http://127.0.0.1:{}/api/rmsend/v1/clipboard", server.port);
+
+    let response = localsend::reqwest::Client::new()
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(r#"{"messageId":"msg-3","alias":"Plain","text":"nope"}"#)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status().as_u16(), 403);
 }

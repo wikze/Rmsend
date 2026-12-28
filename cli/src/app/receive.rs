@@ -306,6 +306,9 @@ impl App {
                     &format!("Server stopped, no longer receiving: {error}"),
                 );
             }
+            ServerEventV2::ClipboardSync { decision_tx, .. } => {
+                let _ = decision_tx.send(false);
+            }
         }
     }
 

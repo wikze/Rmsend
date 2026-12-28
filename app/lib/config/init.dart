@@ -24,6 +24,7 @@ import 'package:localsend_app/provider/purchase_provider.dart';
 // [FOSS_REMOVE_END]
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/provider/trusted_lan_clipboard_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/provider/version_provider.dart';
 import 'package:localsend_app/provider/whats_new_provider.dart';
@@ -244,10 +245,32 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
     _logger.warning('Starting discovery listener failed', e);
   }
 
+  // Start clipboard sync watcher even when WebRTC signaling is disabled so LAN trusted sync works.
+  ref.read(clipboardSyncProvider).start();
+
   // ignore: dead_code
   if (webRTCEnabled) {
     ref.redux(signalingProvider).dispatch(SetupSignalingConnection());
-    ref.read(clipboardSyncProvider).start();
+  }
+
+  if (checkPlatform([TargetPlatform.android])) {
+    setQuickPushClipboardHandler((text) async {
+      final result = await ref.read(clipboardSyncProvider).quickPushFromNative(text);
+      await showToastAndroid(result.toSummary());
+    });
+    setBackgroundClipboardHandler((text) async {
+      await ref.read(clipboardSyncProvider).pushFromBackgroundMonitor(text);
+    });
+    final pendingClipboard = await consumePendingQuickPushClipboardAndroid();
+    if (pendingClipboard != null && pendingClipboard.trim().isNotEmpty) {
+      // ignore: unawaited_futures
+      ref.read(clipboardSyncProvider).quickPushFromNative(pendingClipboard).then((result) => showToastAndroid(result.toSummary()));
+    }
+    if (ref.read(clipboardQuickPushNotificationProvider)) {
+      await setQuickPushNotificationAndroid(true);
+    }
+    // ignore: unawaited_futures
+    ref.notifier(shizukuBackgroundClipboardProvider).syncNativeMonitorOnStartup();
   }
 
   if (appStart) {

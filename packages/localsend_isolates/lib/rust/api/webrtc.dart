@@ -21,6 +21,10 @@ Stream<WsServerMessage> connect({
   required FutureOr<void> Function(LsSignalingConnection) onConnection,
 }) => RustLib.instance.api.crateApiWebrtcConnect(uri: uri, info: info, privateKey: privateKey, onConnection: onConnection);
 
+/// Tests WebSocket reachability and optional `SERVER_ACCESS_TOKEN` auth without keeping a session open.
+Future<RsSignalingProbeResult> probeSignalingServer({required String uri, String? serverToken}) =>
+    RustLib.instance.api.crateApiWebrtcProbeSignalingServer(uri: uri, serverToken: serverToken);
+
 Stream<WsServerMessage> connectWithChannel({
   required String uri,
   required ProposingClientInfo info,
@@ -33,6 +37,26 @@ Stream<WsServerMessage> connectWithChannel({
   info: info,
   privateKey: privateKey,
   channel: channel,
+  cancelToken: cancelToken,
+  onConnection: onConnection,
+);
+
+/// Connects to a zero-server public MQTT-over-WSS signaling channel.
+/// Every room frame is end-to-end encrypted with ChaCha20-Poly1305 before publishing.
+Stream<WsServerMessage> connectMqttChannel({
+  required List<String> brokerUrls,
+  required ProposingClientInfo info,
+  required String privateKey,
+  required String channelId,
+  required String password,
+  required RsCancellationToken cancelToken,
+  required FutureOr<void> Function(LsSignalingConnection) onConnection,
+}) => RustLib.instance.api.crateApiWebrtcConnectMqttChannel(
+  brokerUrls: brokerUrls,
+  info: info,
+  privateKey: privateKey,
+  channelId: channelId,
+  password: password,
   cancelToken: cancelToken,
   onConnection: onConnection,
 );
@@ -132,6 +156,7 @@ class ChannelAuth {
 enum ChannelMessageKind {
   text,
   clipboard,
+  fileFallback,
 }
 
 class ClientInfo {
@@ -288,6 +313,34 @@ class ProposingClientInfo {
           deviceModel == other.deviceModel &&
           deviceType == other.deviceType &&
           token == other.token;
+}
+
+/// Result of testing connectivity and optional access token auth for a signaling server.
+class RsSignalingProbeResult {
+  final bool ok;
+  final int? statusCode;
+  final int latencyMs;
+  final String message;
+
+  const RsSignalingProbeResult({
+    required this.ok,
+    this.statusCode,
+    required this.latencyMs,
+    required this.message,
+  });
+
+  @override
+  int get hashCode => ok.hashCode ^ statusCode.hashCode ^ latencyMs.hashCode ^ message.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RsSignalingProbeResult &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          statusCode == other.statusCode &&
+          latencyMs == other.latencyMs &&
+          message == other.message;
 }
 
 class RTCFileError {

@@ -71,6 +71,17 @@ pub enum ChannelMessageKind {
     Text,
     /// Automatic clipboard sync message (restricted to private channels by clients).
     Clipboard,
+    /// Fallback encrypted small-file chunk (max 2 MB total) when WebRTC P2P fails.
+    FileFallback,
+}
+
+/// Result of probing a signaling server URL and optional access token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignalingProbeResult {
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: u32,
+    pub message: String,
 }
 
 /// Relayed text or clipboard message delivered by the server to a client.
@@ -604,6 +615,132 @@ async fn send_relay_text(
     tracing::debug!("Sent relay text {message_id} to the server");
 
     Ok(())
+}
+
+#[cfg(feature = "webrtc-signaling")]
+pub async fn probe_signaling_server(
+    uri: &str,
+    server_token: Option<&str>,
+) -> SignalingProbeResult {
+    let trimmed = uri.trim();
+    if !(trimmed.starts_with("ws://") || trimmed.starts_with("wss://")) {
+        return SignalingProbeResult {
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            message: "服务器地址需以 ws:// 或 wss:// 开头".to_string(),
+        };
+    }
+
+    let probe_info = ClientInfoWithoutId {
+        alias: "probe".to_string(),
+        version: "2.3".to_string(),
+        device_model: None,
+        device_type: None,
+        token: "probe".to_string(),
+    };
+    let Ok(encoded_json) = serde_json::to_string(&probe_info) else {
+        return SignalingProbeResult {
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            message: "内部序列化失败".to_string(),
+        };
+    };
+    let encoded_info = base64::encode(&encoded_json);
+    let separator = if trimmed.contains('?') { '&' } else { '?' };
+    let full_uri = format!("{trimmed}{separator}d={encoded_info}&c=__rmsend_probe__");
+    let token = server_token.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut request = match tungstenite::client::IntoClientRequest::into_client_request(&full_uri) {
+        Ok(req) => req,
+        Err(e) => {
+            return SignalingProbeResult {
+                ok: false,
+                status_code: None,
+                latency_ms: 0,
+                message: format!("地址格式无效：{e}"),
+            };
+        }
+    };
+
+    if let Some(tok) = token {
+        if let Ok(header_value) =
+            tungstenite::http::header::HeaderValue::from_str(&format!("Bearer {tok}"))
+        {
+            request
+                .headers_mut()
+                .insert(tungstenite::http::header::AUTHORIZATION, header_value);
+        }
+    }
+
+    let started = std::time::Instant::now();
+    let elapsed_ms = || started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+
+    match tokio::time::timeout(Duration::from_secs(6), connect_async(request)).await {
+        Ok(Ok((mut stream, _))) => {
+            let latency_ms = elapsed_ms();
+            let _ = stream.close(None).await;
+            SignalingProbeResult {
+                ok: true,
+                status_code: Some(200),
+                latency_ms,
+                message: format!("连接成功（鉴权通过，延迟 {latency_ms} ms）"),
+            }
+        }
+        Ok(Err(tungstenite::Error::Http(resp))) => {
+            let status = resp.status().as_u16();
+            if status == 403 {
+                if let Some(tok) = token {
+                    let legacy_uri =
+                        format!("{full_uri}&k={}", percent_encode_query_value(tok));
+                    if let Ok(Ok((mut stream, _))) =
+                        tokio::time::timeout(Duration::from_secs(6), connect_async(&legacy_uri))
+                            .await
+                    {
+                        let latency_ms = elapsed_ms();
+                        let _ = stream.close(None).await;
+                        return SignalingProbeResult {
+                            ok: true,
+                            status_code: Some(200),
+                            latency_ms,
+                            message: format!("连接成功（兼容旧版鉴权，延迟 {latency_ms} ms）"),
+                        };
+                    }
+                    return SignalingProbeResult {
+                        ok: false,
+                        status_code: Some(403),
+                        latency_ms: elapsed_ms(),
+                        message: "服务器访问令牌错误 (403)".to_string(),
+                    };
+                }
+                return SignalingProbeResult {
+                    ok: false,
+                    status_code: Some(403),
+                    latency_ms: elapsed_ms(),
+                    message: "服务器已启用访问令牌保护，请填写访问令牌 (403)".to_string(),
+                };
+            }
+            SignalingProbeResult {
+                ok: false,
+                status_code: Some(status),
+                latency_ms: elapsed_ms(),
+                message: format!("服务器返回异常状态码 ({status})"),
+            }
+        }
+        Err(_) => SignalingProbeResult {
+            ok: false,
+            status_code: None,
+            latency_ms: elapsed_ms(),
+            message: "连接超时（6s），请检查域名、反代或网络".to_string(),
+        },
+        Ok(Err(e)) => SignalingProbeResult {
+            ok: false,
+            status_code: None,
+            latency_ms: elapsed_ms(),
+            message: format!("连接失败：{e}"),
+        },
+    }
 }
 
 #[cfg(feature = "webrtc-signaling")]

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:localsend_app/pages/server_profiles_page.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/rmsend_ui.dart';
+import 'package:refena_flutter/refena_flutter.dart';
 
 enum _GuideTab { manual, aiPrompt }
 
@@ -146,7 +148,8 @@ $coturnVerify
 
 ### 完成后请按以下清单交付给我
 - 信令服务器 URL：`wss://$domain/v1/ws`
-${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生成值>\n' : ''}$clientCoturnBlock- 建议的私人频道 ID 与强随机密码（用于端到端加密，提醒我仅在自己设备间勾选「私人频道」；分享给朋友时保持「私人频道标记」与「TURN 中继凭据」关闭）
+${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生成值>\n' : ''}$clientCoturnBlock- 一条可直接导入 Rmsend「服务器管理」的配置串（`rmsend://server?d=<base64url无填充JSON>`，字段为 `name`、`serverUrl`、`serverToken`、`stunServers`、`turnUrl`、`turnUsername`、`turnCredential`），并提醒我导入后删除聊天记录，或在 App 内重新导出带安全密码加密的 `rmsend://server?e=...` 备份。
+- 建议的私人频道 ID 与强随机密码（用于端到端加密，提醒我仅在自己设备间勾选「私人频道」；分享给朋友时保持「完整服务器令牌」「私人频道标记」「TURN 中继凭据」关闭）
 - 后续一键升级命令：$updateCmd
 ''';
   }
@@ -310,15 +313,42 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
       const SizedBox(height: 12),
       _StepCard(
         number: '5',
-        title: '在 Rmsend「频道」填入参数并扫码导入',
-        subtitle: '建议在一端填写后点「分享」生成二维码，另一端手机直接「扫码添加」。',
-        child: const Text(
-          '• 信令服务器：wss://rmsend.example.com/v1/ws\n'
-          '• STUN：stun:<你的服务器公网IP>:3478\n'
-          '• TURN：turn:<你的服务器公网IP>:3478（填写 coturn 用户名和密码）\n'
-          '• 频道密码：两端保持一致（用于端到端加密与鉴权）\n'
-          '• 安全分享：分享给朋友时默认不附带「私人频道标记」与「TURN 中继凭据」，保护隐私与中继流量。',
-          style: TextStyle(fontSize: 13, height: 1.55),
+        title: '一键生成服务器配置串并导入 Rmsend',
+        subtitle: '在服务器终端运行下面一行命令输出 rmsend://server?d=...，直接粘贴到下方按钮即可免手填 6 个参数。',
+        child: Builder(
+          builder: (context) {
+            final domain = _effectiveDomain;
+            final ip = _effectiveIp;
+            final oneLiner =
+                'python3 -c "import base64,json,os; '
+                "env=dict(l.strip().split('=',1) for l in open('/opt/rmsend/.env') if '=' in l and not l.startswith('#')); "
+                "d={'name':'$domain','serverUrl':'wss://$domain/v1/ws','serverToken':env.get('SERVER_ACCESS_TOKEN',''),"
+                "'stunServers':['stun:$ip:3478','stun:stun.miwifi.com:3478'],'turnUrl':'turn:$ip:3478','turnUsername':'rmsend','turnCredential':'<填入TURN密码>'}; "
+                "print('rmsend://server?d='+base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip('='))\"";
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                RmsendCodeBlock(
+                  code: oneLiner,
+                  copyLabel: '复制生成命令',
+                  onCopy: () => _copy(oneLiner, '已复制配置串生成命令'),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '提示：导入完成后建议在「服务器管理 → 导出/备份」生成带安全密码的 rmsend://server?e=... 加密备份；新建频道时会自动复用该服务器，分享给朋友默认仅生成受限单频道票据。',
+                  style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant, height: 1.45),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.tonalIcon(
+                  onPressed: () async {
+                    await showServerConfigImportDialog(context, context.ref);
+                  },
+                  icon: const Icon(Icons.link, size: 18),
+                  label: const Text('粘贴配置串一键导入服务器'),
+                ),
+              ],
+            );
+          },
         ),
       ),
     ];

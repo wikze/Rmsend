@@ -12,8 +12,9 @@ use axum::response::Response;
 use futures_util::stream::StreamExt;
 use futures_util::SinkExt;
 use localsend::webrtc::signaling::{
-    ClientInfo, ClientInfoWithoutId, WsClientMessage, WsClientRelayTextMessage,
-    WsClientSdpMessage, WsServerMessage, WsServerRelayTextMessage, WsServerSdpMessage,
+    ChannelMessageKind, ClientInfo, ClientInfoWithoutId, WsClientMessage,
+    WsClientRelayTextMessage, WsClientSdpMessage, WsServerMessage, WsServerRelayTextMessage,
+    WsServerSdpMessage,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -116,7 +117,15 @@ pub async fn ws_handler(
             .filter(|s| !s.is_empty())
             .or_else(|| extract_bearer_token(&headers));
         let authorized = provided
-            .map(|token| token_matches(expected_token, token))
+            .map(|token| {
+                if token_matches(expected_token, token) {
+                    return true;
+                }
+                if let Some(ch) = payload.c.as_deref().map(str::trim).filter(|c| validate_channel_id(c)) {
+                    return localsend::crypto::channel::verify_channel_ticket(expected_token, ch, token);
+                }
+                false
+            })
             .unwrap_or(false);
         if !authorized {
             return Err(AppError::status(
@@ -713,7 +722,10 @@ async fn handle_relay_text_with_lock(
                 if let Some(target_state) = room.peers.get(&target_uuid) {
                     recipients.push(target_state.tx.clone());
                     delivered_tokens.insert(target_state.client.token.clone());
-                } else if relay.store_offline && max_offline_messages > 0 {
+                } else if relay.store_offline
+                    && relay.kind != ChannelMessageKind::FileFallback
+                    && max_offline_messages > 0
+                {
                     if let Some(target_token) = relay.target_token {
                         enqueue_offline_message(
                             &mut room,
@@ -735,7 +747,10 @@ async fn handle_relay_text_with_lock(
                     }
                 }
 
-                if relay.store_offline && max_offline_messages > 0 {
+                if relay.store_offline
+                    && relay.kind != ChannelMessageKind::FileFallback
+                    && max_offline_messages > 0
+                {
                     enqueue_offline_message(
                         &mut room,
                         live_message.clone(),

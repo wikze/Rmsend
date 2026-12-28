@@ -1,20 +1,28 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/model/persistence/server_profile.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
+import 'package:localsend_app/pages/server_profiles_page.dart';
 import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_app/provider/server_profiles_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/custom_icon_button.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/rmsend_ui.dart';
+import 'package:localsend_isolates/rust/api/crypto.dart' as crypto;
+import 'package:localsend_isolates/rust/api/webrtc.dart' as webrtc;
 import 'package:nanoid2/nanoid2.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:refena_flutter/refena_flutter.dart';
@@ -22,6 +30,24 @@ import 'package:routerino/routerino.dart';
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
+const _passwordAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+
+String _generateStrongPassword([int length = 14]) {
+  final rng = Random.secure();
+  return List.generate(length, (_) => _passwordAlphabet[rng.nextInt(_passwordAlphabet.length)]).join();
+}
+
+class _ChannelDialogResult {
+  final ChannelConfig channel;
+  final ServerProfile? newProfile;
+  final bool shareAfter;
+
+  const _ChannelDialogResult({
+    required this.channel,
+    this.newProfile,
+    this.shareAfter = false,
+  });
+}
 
 enum _DuplicateImportChoice {
   overwrite,
@@ -53,15 +79,64 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
   }
 
   Future<void> openAddOrEditDialog([ChannelConfig? existing]) async {
-    final saved = await showDialog<ChannelConfig>(
+    final profiles = ref.read(serverProfilesProvider);
+    final lastProfileId = ref.notifier(serverProfilesProvider).lastUsedProfileId;
+    final hasPersonalChannel = ref.read(channelsProvider).any((c) => c.isPersonal);
+
+    final result = await showDialog<_ChannelDialogResult>(
       context: context,
-      builder: (dialogContext) => _ChannelEditDialog(existing: existing),
+      builder: (dialogContext) => _ChannelEditDialog(
+        existing: existing,
+        serverProfiles: profiles,
+        lastUsedProfileId: lastProfileId,
+        hasPersonalChannel: hasPersonalChannel,
+        onImportServer: () async {
+          final imported = await showServerConfigImportDialog(dialogContext, ref);
+          return imported;
+        },
+        onRestoreExternalServer: existing == null
+            ? null
+            : (securityPassword) async {
+                final probe = await webrtc.probeSignalingServer(
+                  uri: existing.serverUrl,
+                  serverToken: securityPassword.trim().isEmpty ? null : securityPassword.trim(),
+                );
+                if (!probe.ok) {
+                  return (null, probe.message);
+                }
+                final uri = Uri.tryParse(existing.serverUrl.trim());
+                final profile = ServerProfile(
+                  id: _uuid.v4(),
+                  name: (uri != null && uri.host.isNotEmpty) ? uri.host : existing.name,
+                  serverUrl: existing.serverUrl.trim(),
+                  serverToken: securityPassword.trim(),
+                  stunServers: existing.stunServers,
+                  turnUrl: existing.turnUrl.trim(),
+                  turnUsername: existing.turnUsername.trim(),
+                  turnCredential: existing.turnCredential,
+                  createdAtMs: DateTime.now().millisecondsSinceEpoch,
+                );
+                await ref.notifier(serverProfilesProvider).addProfile(profile);
+                return (profile, null);
+              },
+      ),
     );
-    if (saved == null || !mounted) return;
+    if (result == null || !mounted) return;
+
+    if (result.newProfile != null) {
+      await ref.notifier(serverProfilesProvider).addProfile(result.newProfile!);
+    } else if (result.channel.serverProfileId != null) {
+      await ref.notifier(serverProfilesProvider).setLastUsedProfileId(result.channel.serverProfileId!);
+    }
+
     if (existing == null) {
-      await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(saved));
+      await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(result.channel));
     } else {
-      await ref.redux(channelsProvider).dispatchAsync(UpdateChannelAction(saved));
+      await ref.redux(channelsProvider).dispatchAsync(UpdateChannelAction(result.channel));
+    }
+
+    if (result.shareAfter && mounted) {
+      await _openShareDialog(result.channel);
     }
   }
 
@@ -126,9 +201,13 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
   Future<void> openScanQrImport() async {
     final raw = await scanQrCodeAndroid();
     if (raw == null || !mounted) return;
+    if (ServerProfile.tryParseUri(raw) != null) {
+      await showServerConfigImportDialog(context, ref, initialRaw: raw);
+      return;
+    }
     final parsed = ChannelConfig.tryParseShareUri(raw);
     if (parsed == null) {
-      context.showSnackBar('二维码不是有效的 Rmsend 频道分享链接');
+      context.showSnackBar('二维码不是有效的 Rmsend 频道或服务器链接');
       return;
     }
     await _importParsedChannel(parsed, sourceLabel: '扫码');
@@ -136,10 +215,10 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
 
   Future<void> openImportDialog() async {
     final controller = TextEditingController();
-    final imported = await showDialog<ChannelConfig>(
+    final rawText = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('导入频道分享链接'),
+        title: const Text('导入频道或服务器链接'),
         content: SizedBox(
           width: 380,
           child: Column(
@@ -149,7 +228,7 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                 controller: controller,
                 maxLines: 3,
                 decoration: const InputDecoration(
-                  labelText: 'rmsend://channel?d=...',
+                  labelText: 'rmsend://channel?... 或 rmsend://server?...',
                   contentPadding: EdgeInsets.all(12),
                 ),
               ),
@@ -189,12 +268,12 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
           ),
           FilledButton(
             onPressed: () {
-              final parsed = ChannelConfig.tryParseShareUri(controller.text);
-              if (parsed == null) {
-                dialogContext.showSnackBar('分享链接格式无效');
+              final text = controller.text.trim();
+              if (ServerProfile.tryParseUri(text) == null && ChannelConfig.tryParseShareUri(text) == null) {
+                dialogContext.showSnackBar('链接格式无效');
                 return;
               }
-              Navigator.of(dialogContext).pop(parsed);
+              Navigator.of(dialogContext).pop(text);
             },
             child: const Text('导入'),
           ),
@@ -202,8 +281,14 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
       ),
     );
     controller.dispose();
-    if (imported != null && mounted) {
-      await _importParsedChannel(imported, sourceLabel: '');
+    if (rawText == null || !mounted) return;
+    if (ServerProfile.tryParseUri(rawText) != null) {
+      await showServerConfigImportDialog(context, ref, initialRaw: rawText);
+      return;
+    }
+    final parsed = ChannelConfig.tryParseShareUri(rawText);
+    if (parsed != null) {
+      await _importParsedChannel(parsed, sourceLabel: '');
     }
   }
 
@@ -297,6 +382,13 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                 child: Text(
                   '频道',
                   style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              Tooltip(
+                message: '服务器管理',
+                child: CustomIconButton(
+                  onPressed: () async => await context.push(() => const ServerProfilesPage()),
+                  child: const Icon(Icons.dns_outlined),
                 ),
               ),
               Tooltip(
@@ -404,6 +496,11 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
               label: const Text('导入链接'),
             ),
             OutlinedButton.icon(
+              onPressed: () async => await context.push(() => const ServerProfilesPage()),
+              icon: const Icon(Icons.dns_outlined, size: 18),
+              label: const Text('服务器管理'),
+            ),
+            OutlinedButton.icon(
               onPressed: () async => await context.push(() => const ServerSetupGuidePage()),
               icon: const Icon(Icons.menu_book_outlined, size: 18),
               label: const Text('部署教程'),
@@ -423,10 +520,10 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  '添加自建信令服务器或扫码导入朋友分享的频道，即可跨网络传文件与消息。\n同局域网设备会自动优先直连，且 100% 兼容原版 LocalSend。',
+                Text(
+                  '可选「免服务器公共信令」即开即用，或添加自建信令服务器 / 扫码导入频道，跨网络传文件与消息。\n同局域网设备会自动优先直连，且 100% 兼容原版 LocalSend。',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey, fontSize: 13, height: 1.45),
+                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontSize: 13, height: 1.45),
                 ),
                 const SizedBox(height: 20),
                 Wrap(
@@ -498,10 +595,12 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '${channel.serverUrl}  ·  ID: ${channel.channelId}',
+                              channel.transport == 'mqtt'
+                                  ? '公共 MQTT(WSS)  ·  ID: ${channel.channelId}'
+                                  : '${channel.serverUrl}  ·  ID: ${channel.channelId}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5, color: Colors.grey, fontFamily: 'monospace'),
+                              style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurfaceVariant, fontFamily: 'monospace'),
                             ),
                           ],
                         ),
@@ -529,6 +628,10 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                         color: channel.isPersonal ? Colors.teal : Colors.orange,
                         icon: channel.isPersonal ? Icons.lock_outline : Icons.group_outlined,
                       ),
+                      if (channel.transport == 'mqtt')
+                        const RmsendStatusPill(label: '免服务器 · 公共信令', color: Colors.indigo, icon: Icons.public_outlined)
+                      else if (channel.serverProfileId == null)
+                        const RmsendStatusPill(label: '外部频道', color: Colors.purple),
                       if (channel.turnUrl.trim().isNotEmpty) const RmsendStatusPill(label: 'TURN 中继', color: Colors.blueGrey),
                     ],
                   ),
@@ -621,17 +724,34 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
   }
 }
 
+const _newServerSentinel = '__new_server__';
+
 class _ChannelEditDialog extends StatefulWidget {
   final ChannelConfig? existing;
+  final List<ServerProfile> serverProfiles;
+  final String? lastUsedProfileId;
+  final bool hasPersonalChannel;
+  final Future<ServerProfile?> Function()? onImportServer;
+  final Future<(ServerProfile?, String?)> Function(String securityPassword)? onRestoreExternalServer;
 
-  const _ChannelEditDialog({this.existing});
+  const _ChannelEditDialog({
+    this.existing,
+    required this.serverProfiles,
+    required this.lastUsedProfileId,
+    required this.hasPersonalChannel,
+    this.onImportServer,
+    this.onRestoreExternalServer,
+  });
 
   @override
   State<_ChannelEditDialog> createState() => _ChannelEditDialogState();
 }
 
 class _ChannelEditDialogState extends State<_ChannelEditDialog> {
+  late List<ServerProfile> _profiles;
+  late String _selectedProfileId;
   late final TextEditingController _nameController;
+  late final TextEditingController _serverNameController;
   late final TextEditingController _serverController;
   late final TextEditingController _channelIdController;
   late final TextEditingController _passwordController;
@@ -641,28 +761,59 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
   late final TextEditingController _turnUserController;
   late final TextEditingController _turnCredController;
   late bool _isPersonal;
+  late String _transport;
   bool _obscurePassword = true;
+  bool _probing = false;
+  webrtc.RsSignalingProbeResult? _probeResult;
   String? _validationError;
+  ServerProfile? _restoredProfile;
+
+  bool get _isMqtt => _transport == 'mqtt';
+
+  bool get _isEditingExternal => widget.existing != null && !_isMqtt && widget.existing!.serverProfileId == null && _restoredProfile == null;
+
+  bool get _isGuestTicket => !_isMqtt && (widget.existing?.serverToken ?? '').startsWith('tkt_') && _restoredProfile == null;
+
+  ServerProfile? get _selectedProfile =>
+      (_isMqtt || _selectedProfileId == _newServerSentinel) ? null : _profiles.firstWhereOrNull((p) => p.id == _selectedProfileId);
 
   @override
   void initState() {
     super.initState();
     final e = widget.existing;
+    _profiles = [...widget.serverProfiles];
+    _transport = e?.transport ?? 'ws';
+
+    if (e == null) {
+      if (_profiles.isNotEmpty) {
+        final preferred = _profiles.firstWhereOrNull((p) => p.id == widget.lastUsedProfileId) ?? _profiles.first;
+        _selectedProfileId = preferred.id;
+      } else {
+        _selectedProfileId = _newServerSentinel;
+      }
+      _isPersonal = !widget.hasPersonalChannel;
+    } else {
+      _selectedProfileId = e.serverProfileId ?? _newServerSentinel;
+      _isPersonal = e.isPersonal;
+    }
+
+    final activeProfile = _selectedProfile;
     _nameController = TextEditingController(text: e?.name ?? '');
-    _serverController = TextEditingController(text: e?.serverUrl ?? 'wss://');
+    _serverNameController = TextEditingController();
+    _serverController = TextEditingController(text: e?.serverUrl ?? activeProfile?.serverUrl ?? 'wss://');
     _channelIdController = TextEditingController(text: e?.channelId ?? nanoid(length: 10));
     _passwordController = TextEditingController(text: e?.password ?? '');
-    _serverTokenController = TextEditingController(text: e?.serverToken ?? '');
-    _stunController = TextEditingController(text: (e?.stunServers ?? defaultStunServers).join(', '));
-    _turnUrlController = TextEditingController(text: e?.turnUrl ?? '');
-    _turnUserController = TextEditingController(text: e?.turnUsername ?? '');
-    _turnCredController = TextEditingController(text: e?.turnCredential ?? '');
-    _isPersonal = e?.isPersonal ?? true;
+    _serverTokenController = TextEditingController(text: e?.serverToken ?? activeProfile?.serverToken ?? '');
+    _stunController = TextEditingController(text: (e?.stunServers ?? activeProfile?.stunServers ?? defaultStunServers).join(', '));
+    _turnUrlController = TextEditingController(text: e?.turnUrl ?? activeProfile?.turnUrl ?? '');
+    _turnUserController = TextEditingController(text: e?.turnUsername ?? activeProfile?.turnUsername ?? '');
+    _turnCredController = TextEditingController(text: e?.turnCredential ?? activeProfile?.turnCredential ?? '');
   }
 
   @override
   void dispose() {
     _nameController.dispose();
+    _serverNameController.dispose();
     _serverController.dispose();
     _channelIdController.dispose();
     _passwordController.dispose();
@@ -674,8 +825,111 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
     super.dispose();
   }
 
-  void _save() {
-    final serverUrl = _serverController.text.trim();
+  void _applyProfileToFields(ServerProfile p) {
+    _serverController.text = p.serverUrl;
+    _serverTokenController.text = p.serverToken;
+    _stunController.text = p.stunServers.join(', ');
+    _turnUrlController.text = p.turnUrl;
+    _turnUserController.text = p.turnUsername;
+    _turnCredController.text = p.turnCredential;
+  }
+
+  Future<void> _testConnection() async {
+    final url = _serverController.text.trim();
+    if (!ChannelConfig.isValidServerUrl(url)) {
+      setState(() => _validationError = '服务器地址需以 ws:// 或 wss:// 开头');
+      return;
+    }
+    setState(() {
+      _validationError = null;
+      _probing = true;
+      _probeResult = null;
+    });
+    final res = await webrtc.probeSignalingServer(
+      uri: url,
+      serverToken: _serverTokenController.text.trim().isEmpty ? null : _serverTokenController.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {
+      _probing = false;
+      _probeResult = res;
+    });
+  }
+
+  Future<void> _restoreExternal() async {
+    final callback = widget.onRestoreExternalServer;
+    if (callback == null) return;
+    final pwController = TextEditingController();
+    String? errText;
+    final restored = await showDialog<ServerProfile>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          var checking = false;
+          return AlertDialog(
+            title: const Text('输入服务器安全密码复原'),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('此频道是外部导入的。输入该服务器正确的 SERVER_ACCESS_TOKEN 并验证通过后，才会保存到「我的服务器」供后续复用。', style: TextStyle(fontSize: 13)),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pwController,
+                    obscureText: true,
+                    autofocus: true,
+                    decoration: _fieldDecoration('服务器安全密码 / 访问令牌'),
+                  ),
+                  if (errText != null) ...[
+                    const SizedBox(height: 8),
+                    Text(errText!, style: TextStyle(fontSize: 12, color: Theme.of(dialogContext).colorScheme.error)),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('取消')),
+              FilledButton(
+                onPressed: () async {
+                  if (checking) return;
+                  checking = true;
+                  final (profile, error) = await callback(pwController.text);
+                  checking = false;
+                  if (!dialogContext.mounted) return;
+                  if (profile != null) {
+                    Navigator.of(dialogContext).pop(profile);
+                  } else {
+                    setDialogState(() => errText = error ?? '验证失败，无法复原');
+                  }
+                },
+                child: const Text('验证并复原'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    pwController.dispose();
+    if (restored != null && mounted) {
+      setState(() {
+        _restoredProfile = restored;
+        _profiles.add(restored);
+        _selectedProfileId = restored.id;
+        _applyProfileToFields(restored);
+      });
+      context.showSnackBar('验证通过，已复原到「我的服务器」');
+    }
+  }
+
+  void _save({required bool shareAfter}) {
+    final selectedProfile = _selectedProfile;
+    final creatingNewProfile = widget.existing == null && !_isMqtt && selectedProfile == null;
+
+    final serverUrl = _isMqtt
+        ? (_serverController.text.trim().isEmpty ? 'wss://broker.emqx.io:8084/mqtt' : _serverController.text.trim())
+        : ((widget.existing == null && selectedProfile != null) ? selectedProfile.serverUrl.trim() : _serverController.text.trim());
     final channelId = _channelIdController.text.trim();
     if (!ChannelConfig.isValidServerUrl(serverUrl)) {
       setState(() => _validationError = '服务器地址需以 ws:// 或 wss:// 开头');
@@ -685,24 +939,58 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
       setState(() => _validationError = '频道 ID 仅支持 1-64 位字母、数字、- 和 _');
       return;
     }
+    if (_isMqtt && _passwordController.text.trim().isEmpty) {
+      setState(() => _validationError = '免服务器模式必须设置频道密码以开启端到端加密');
+      return;
+    }
 
     final name = _nameController.text.trim().isEmpty ? channelId : _nameController.text.trim();
     final stuns = _stunController.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    final resolvedStuns = stuns.isNotEmpty ? stuns : List<String>.from(defaultStunServers);
+    final serverToken = _isMqtt
+        ? ''
+        : ((widget.existing == null && selectedProfile != null) ? selectedProfile.serverToken.trim() : _serverTokenController.text.trim());
 
-    Navigator.of(context).pop(
-      ChannelConfig(
-        id: widget.existing?.id ?? _uuid.v4(),
-        name: name,
+    ServerProfile? newProfile;
+    String? profileId = _isMqtt ? null : (_restoredProfile?.id ?? selectedProfile?.id ?? widget.existing?.serverProfileId);
+    if (creatingNewProfile) {
+      final uri = Uri.tryParse(serverUrl);
+      final fallbackServerName = (uri != null && uri.host.isNotEmpty) ? uri.host : serverUrl;
+      final serverName = _serverNameController.text.trim().isEmpty ? fallbackServerName : _serverNameController.text.trim();
+      newProfile = ServerProfile(
+        id: _uuid.v4(),
+        name: serverName,
         serverUrl: serverUrl,
-        channelId: channelId,
-        password: _passwordController.text,
-        serverToken: _serverTokenController.text.trim(),
-        isPersonal: _isPersonal,
-        enabled: widget.existing?.enabled ?? true,
-        stunServers: stuns.isNotEmpty ? stuns : List<String>.from(defaultStunServers),
+        serverToken: serverToken,
+        stunServers: resolvedStuns,
         turnUrl: _turnUrlController.text.trim(),
         turnUsername: _turnUserController.text.trim(),
         turnCredential: _turnCredController.text,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      profileId = newProfile.id;
+    }
+
+    Navigator.of(context).pop(
+      _ChannelDialogResult(
+        channel: ChannelConfig(
+          id: widget.existing?.id ?? _uuid.v4(),
+          name: name,
+          serverUrl: serverUrl,
+          channelId: channelId,
+          password: _passwordController.text,
+          serverToken: serverToken,
+          isPersonal: _isPersonal,
+          enabled: widget.existing?.enabled ?? true,
+          stunServers: resolvedStuns,
+          turnUrl: _turnUrlController.text.trim(),
+          turnUsername: _turnUserController.text.trim(),
+          turnCredential: _turnCredController.text,
+          serverProfileId: profileId,
+          transport: _transport,
+        ),
+        newProfile: newProfile,
+        shareAfter: shareAfter,
       ),
     );
   }
@@ -719,24 +1007,194 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final isNew = widget.existing == null;
+    final selectedProfile = _selectedProfile;
+    final showFullServerFields = !_isMqtt && (!isNew ? !_isGuestTicket : selectedProfile == null);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colorScheme = Theme.of(context).colorScheme;
+
     return AlertDialog(
-      title: Text(widget.existing == null ? '添加公网频道' : '编辑公网频道'),
+      title: Text(isNew ? '添加公网频道' : '编辑公网频道'),
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (isNew) ...[
+                RmsendSegmentedSwitch<String>(
+                  expand: true,
+                  items: const [
+                    RmsendSegmentItem(value: 'ws', label: '自建服务器', icon: Icons.dns_outlined),
+                    RmsendSegmentItem(value: 'mqtt', label: '免服务器', icon: Icons.public_outlined),
+                  ],
+                  selected: _transport,
+                  onChanged: (next) {
+                    setState(() {
+                      _transport = next;
+                      _validationError = null;
+                      _probeResult = null;
+                      if (next == 'mqtt') {
+                        _serverController.text = 'wss://broker.emqx.io:8084/mqtt';
+                        if (_passwordController.text.trim().isEmpty) {
+                          _passwordController.text = _generateStrongPassword();
+                          _obscurePassword = false;
+                        }
+                      } else if (_serverController.text.contains('emqx.io') || _serverController.text.contains('hivemq.com')) {
+                        final p = _selectedProfile;
+                        _serverController.text = p?.serverUrl ?? 'wss://';
+                      }
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (_isMqtt) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary.withValues(alpha: isDark ? 0.14 : 0.07),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: colorScheme.primary.withValues(alpha: 0.25)),
+                    ),
+                    child: Text(
+                      '无需自建服务器 · 公共节点仅中继全程端到端加密的握手与短文本；文件优先 P2P 点对点直连，打洞失败时 2MB 以内小文件自动加密托底。',
+                      style: TextStyle(fontSize: 12, height: 1.4, color: colorScheme.onSurfaceVariant),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ] else ...[
+                  if (_profiles.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      initialValue: _selectedProfileId,
+                      decoration: _fieldDecoration('选择服务器'),
+                      items: [
+                        for (final p in _profiles)
+                          DropdownMenuItem(
+                            value: p.id,
+                            child: Text('${p.name}（${p.displayHost}）', overflow: TextOverflow.ellipsis),
+                          ),
+                        const DropdownMenuItem(
+                          value: _newServerSentinel,
+                          child: Text('+ 新建自建服务器'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        setState(() {
+                          _selectedProfileId = value;
+                          _probeResult = null;
+                          final p = _profiles.firstWhereOrNull((item) => item.id == value);
+                          if (p != null) {
+                            _applyProfileToFields(p);
+                          } else {
+                            _serverController.text = 'wss://';
+                            _serverTokenController.clear();
+                            _stunController.text = defaultStunServers.join(', ');
+                            _turnUrlController.clear();
+                            _turnUserController.clear();
+                            _turnCredController.clear();
+                          }
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (selectedProfile != null) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.45)),
+                      ),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(selectedProfile.serverUrl, style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace')),
+                          if (selectedProfile.hasAccessToken) const RmsendStatusPill(label: '已配置令牌', color: Colors.teal, icon: Icons.lock_outline),
+                          if (selectedProfile.hasTurn) const RmsendStatusPill(label: 'TURN 中继', color: Colors.blueGrey),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ] else if (widget.onImportServer != null) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () async {
+                          final imported = await widget.onImportServer!.call();
+                          if (imported != null && mounted) {
+                            setState(() {
+                              if (!_profiles.any((p) => p.id == imported.id)) {
+                                _profiles.add(imported);
+                              }
+                              _selectedProfileId = imported.id;
+                              _applyProfileToFields(imported);
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.link, size: 17),
+                        label: const Text('直接导入 rmsend://server 配置串'),
+                      ),
+                    ),
+                  ],
+                ],
+              ] else if (_isEditingExternal) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.purple.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.purple.withValues(alpha: 0.25)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('外部导入频道 · 未保存到「我的服务器」', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      Text(
+                        _isGuestTicket ? '当前使用受限的单频道访客票据，无法复用于其他频道。' : '如需在新建频道时复用此服务器，请验证安全密码后复原。',
+                        style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                      ),
+                      if (widget.onRestoreExternalServer != null) ...[
+                        const SizedBox(height: 6),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: EdgeInsets.zero),
+                          onPressed: _restoreExternal,
+                          icon: const Icon(Icons.lock_open_outlined, size: 16),
+                          label: const Text('输入安全密码复原为我的服务器'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               TextField(
                 controller: _nameController,
-                decoration: _fieldDecoration('频道名称（如：我的私人频道）'),
+                decoration: _fieldDecoration('频道名称（如：和小王传文件）'),
               ),
               const SizedBox(height: 10),
-              TextField(
-                controller: _serverController,
-                decoration: _fieldDecoration('信令服务器 URL', hintText: 'wss://rmsend.example.com/v1/ws'),
-              ),
-              const SizedBox(height: 10),
+              if (showFullServerFields) ...[
+                if (isNew && selectedProfile == null) ...[
+                  TextField(
+                    controller: _serverNameController,
+                    decoration: _fieldDecoration('服务器备注名（可选，自动保存以供复用）'),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                TextField(
+                  controller: _serverController,
+                  decoration: _fieldDecoration('信令服务器 URL', hintText: 'wss://rmsend.example.com/v1/ws'),
+                ),
+                const SizedBox(height: 10),
+              ],
               Row(
                 children: [
                   Expanded(
@@ -747,7 +1205,7 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
                   ),
                   const SizedBox(width: 6),
                   IconButton.filledTonal(
-                    tooltip: '随机生成',
+                    tooltip: '随机生成频道 ID',
                     onPressed: () {
                       _channelIdController.text = nanoid(length: 10);
                     },
@@ -756,25 +1214,63 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
                 ],
               ),
               const SizedBox(height: 10),
-              TextField(
-                controller: _passwordController,
-                obscureText: _obscurePassword,
-                decoration: _fieldDecoration(
-                  '频道密码（用于端到端加密与鉴权）',
-                  suffixIcon: IconButton(
-                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                    icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _passwordController,
+                      obscureText: _obscurePassword,
+                      decoration: _fieldDecoration(
+                        '频道密码（用于端到端加密与鉴权）',
+                        suffixIcon: IconButton(
+                          onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                          icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton.filledTonal(
+                    tooltip: '随机生成强密码',
+                    onPressed: () {
+                      setState(() {
+                        _passwordController.text = _generateStrongPassword();
+                        _obscurePassword = false;
+                      });
+                    },
+                    icon: const Icon(Icons.casino_outlined, size: 20),
+                  ),
+                ],
+              ),
+              if (showFullServerFields) ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _serverTokenController,
+                  decoration: _fieldDecoration(
+                    '服务器访问令牌（可选）',
+                    helperText: '仅当服务端设置了 SERVER_ACCESS_TOKEN 时填写',
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _serverTokenController,
-                decoration: _fieldDecoration(
-                  '服务器访问令牌（可选）',
-                  helperText: '仅当服务端设置了 SERVER_ACCESS_TOKEN 时填写',
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _probing ? null : _testConnection,
+                    icon: _probing
+                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.wifi_tethering, size: 17),
+                    label: Text(_probing ? '测试中...' : '测试连接'),
+                  ),
                 ),
-              ),
+                if (_probeResult != null) ...[
+                  const SizedBox(height: 6),
+                  RmsendStatusPill(
+                    label: _probeResult!.message,
+                    color: _probeResult!.ok ? Colors.green : Theme.of(context).colorScheme.error,
+                    icon: _probeResult!.ok ? Icons.check_circle_outline : Icons.error_outline,
+                  ),
+                ],
+              ],
               const SizedBox(height: 8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -785,9 +1281,18 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
               ),
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                title: const Text('STUN / TURN 高级设置'),
+                title: Text(
+                  _isMqtt ? '高级设置（公共节点 / 第三方 TURN）' : (isNew && selectedProfile != null ? '临时覆盖 STUN / TURN（可选）' : 'STUN / TURN 高级设置'),
+                ),
                 children: [
                   const SizedBox(height: 4),
+                  if (_isMqtt) ...[
+                    TextField(
+                      controller: _serverController,
+                      decoration: _fieldDecoration('首选公共 MQTT WSS 节点', hintText: 'wss://broker.emqx.io:8084/mqtt'),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   TextField(
                     controller: _stunController,
                     decoration: _fieldDecoration('STUN 服务器（逗号分隔）', hintText: 'stun:host:3478, stun:stun.miwifi.com:3478'),
@@ -821,13 +1326,19 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
           ),
         ),
       ),
+      actionsOverflowButtonSpacing: 6,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),
+        if (isNew)
+          TextButton(
+            onPressed: () => _save(shareAfter: true),
+            child: const Text('保存并分享'),
+          ),
         FilledButton(
-          onPressed: _save,
+          onPressed: () => _save(shareAfter: false),
           child: const Text('保存'),
         ),
       ],
@@ -847,13 +1358,34 @@ class _ChannelShareDialog extends StatefulWidget {
 class _ChannelShareDialogState extends State<_ChannelShareDialog> {
   bool _includePersonalFlag = false;
   bool _includeTurn = false;
+  bool _includeFullServerToken = false;
+  String? _scopedTicket;
+
+  @override
+  void initState() {
+    super.initState();
+    final token = widget.channel.serverToken.trim();
+    if (token.isNotEmpty && !token.startsWith('tkt_')) {
+      unawaited(
+        crypto.deriveChannelTicket(serverToken: token, channelId: widget.channel.channelId).then((ticket) {
+          if (mounted) {
+            setState(() => _scopedTicket = ticket);
+          }
+        }),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final hasTurn = widget.channel.turnUrl.trim().isNotEmpty;
+    final hasMasterToken = widget.channel.serverToken.trim().isNotEmpty && !widget.channel.serverToken.startsWith('tkt_');
+    final overrideToken = hasMasterToken && !_includeFullServerToken ? _scopedTicket : null;
+
     final shareUri = widget.channel.toShareUri(
       includePersonalFlag: _includePersonalFlag,
       includeTurn: hasTurn && _includeTurn,
+      overrideServerToken: overrideToken,
     );
     return AlertDialog(
       title: Text('分享频道：${widget.channel.name}'),
@@ -863,19 +1395,33 @@ class _ChannelShareDialogState extends State<_ChannelShareDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
+              if (hasMasterToken && !_includeFullServerToken && _scopedTicket == null)
+                const Padding(
+                  padding: EdgeInsets.all(40),
+                  child: CircularProgressIndicator(),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: SizedBox(
+                    width: 200,
+                    height: 200,
+                    child: PrettyQrView.data(data: shareUri),
+                  ),
                 ),
-                child: SizedBox(
-                  width: 200,
-                  height: 200,
-                  child: PrettyQrView.data(data: shareUri),
-                ),
-              ),
               const SizedBox(height: 12),
+              if (hasMasterToken)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('包含完整服务器令牌'),
+                  subtitle: const Text('默认关闭，仅生成单频道访客票据，防止朋友复用你的服务器建其他频道'),
+                  value: _includeFullServerToken,
+                  onChanged: (v) => setState(() => _includeFullServerToken = v),
+                ),
               if (widget.channel.isPersonal)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -895,7 +1441,7 @@ class _ChannelShareDialogState extends State<_ChannelShareDialog> {
               SelectableText(
                 shareUri,
                 maxLines: 2,
-                style: const TextStyle(fontSize: 11, color: Colors.grey),
+                style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -907,12 +1453,14 @@ class _ChannelShareDialogState extends State<_ChannelShareDialog> {
           child: const Text('关闭'),
         ),
         FilledButton.icon(
-          onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: shareUri));
-            if (context.mounted) {
-              context.showSnackBar('已复制频道分享链接');
-            }
-          },
+          onPressed: (hasMasterToken && !_includeFullServerToken && _scopedTicket == null)
+              ? null
+              : () async {
+                  await Clipboard.setData(ClipboardData(text: shareUri));
+                  if (context.mounted) {
+                    context.showSnackBar('已复制频道分享链接');
+                  }
+                },
           icon: const Icon(Icons.copy, size: 18),
           label: const Text('复制链接'),
         ),

@@ -700,6 +700,12 @@ async fn handle_request_inner(mut req: Request<Incoming>) -> Result<Response<Box
                 .await?
                 .into_response())
         }
+        (&Method::POST, "/api/rmsend/v1/clipboard") => {
+            if !v2_enabled {
+                return Err(AppError::Status(StatusCode::NOT_FOUND));
+            }
+            v2::clipboard_sync(req, state, client_info).await
+        }
         _ => {
             let mut res = Response::new(response::empty_body());
             *res.status_mut() = StatusCode::NOT_FOUND;

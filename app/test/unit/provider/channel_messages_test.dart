@@ -1,4 +1,6 @@
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
+import 'package:localsend_app/model/persistence/server_profile.dart';
+import 'package:localsend_app/model/persistence/trusted_lan_clipboard_device.dart';
 import 'package:localsend_app/model/state/nearby_devices_state.dart';
 import 'package:localsend_app/pages/tabs/chat_tab.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
@@ -24,7 +26,9 @@ class _FakePersistenceService extends Fake implements PersistenceService {
   bool autoSync = false;
   bool syncOnResume = true;
   bool autoCopyIncoming = true;
+  bool quickPushNotif = false;
   List<ChannelTextMessage> savedMessages = [];
+  List<TrustedLanClipboardDevice> trustedDevices = [];
 
   @override
   bool isAutoClipboardSyncEnabled() => autoSync;
@@ -57,6 +61,46 @@ class _FakePersistenceService extends Fake implements PersistenceService {
   Future<void> setChannelMessages(List<ChannelTextMessage> messages) async {
     savedMessages = List<ChannelTextMessage>.from(messages);
   }
+
+  @override
+  List<TrustedLanClipboardDevice> getTrustedLanClipboardDevices() => List<TrustedLanClipboardDevice>.from(trustedDevices);
+
+  @override
+  Future<void> setTrustedLanClipboardDevices(List<TrustedLanClipboardDevice> devices) async {
+    trustedDevices = List<TrustedLanClipboardDevice>.from(devices);
+  }
+
+  @override
+  bool isClipboardQuickPushNotificationEnabled() => quickPushNotif;
+
+  @override
+  Future<void> setClipboardQuickPushNotificationEnabled(bool enabled) async {
+    quickPushNotif = enabled;
+  }
+
+  @override
+  bool isShizukuBackgroundClipboardEnabled() => false;
+
+  @override
+  Future<void> setShizukuBackgroundClipboardEnabled(bool enabled) async {}
+
+  @override
+  List<ServerProfile> getServerProfiles() => const [];
+
+  @override
+  Future<void> setServerProfiles(List<ServerProfile> profiles) async {}
+
+  @override
+  bool isServerProfilesMigrated() => true;
+
+  @override
+  Future<void> setServerProfilesMigrated(bool value) async {}
+
+  @override
+  String? getLastServerProfileId() => null;
+
+  @override
+  Future<void> setLastServerProfileId(String? id) async {}
 }
 
 ChannelTextMessage _msg({

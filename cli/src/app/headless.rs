@@ -200,6 +200,9 @@ fn handle_server_event(
         ServerEventV2::FileUpload { .. }
         | ServerEventV2::SessionEnd { .. }
         | ServerEventV2::PrepareUploadAborted { .. } => {}
+        ServerEventV2::ClipboardSync { decision_tx, .. } => {
+            let _ = decision_tx.send(false);
+        }
     }
 }
 

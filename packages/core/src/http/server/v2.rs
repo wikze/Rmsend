@@ -1,6 +1,7 @@
+use crate::crypto::cert::fingerprint_from_cert_der;
 use crate::http::dto_v2::{
-    InfoResponseDtoV2, PrepareUploadRequestDtoV2, PrepareUploadResponseDtoV2, RegisterDtoV2,
-    RegisterResponseDtoV2,
+    ClipboardSyncDtoV2, InfoResponseDtoV2, PrepareUploadRequestDtoV2, PrepareUploadResponseDtoV2,
+    RegisterDtoV2, RegisterResponseDtoV2,
 };
 use crate::http::server::common::collect_to_json::{
     CollectToJson, PREPARE_UPLOAD_BODY_LIMIT, SMALL_JSON_BODY_LIMIT,
@@ -142,6 +143,34 @@ pub enum ServerEventV2 {
         /// Description of the failure.
         error: String,
     },
+
+    /// A peer pushed clipboard text via `POST /api/rmsend/v1/clipboard` over
+    /// verified mutual TLS. The application must verify `sender_fingerprint`
+    /// against its trusted LAN clipboard devices and respond on `decision_tx`
+    /// (`true` -> 200 OK, `false` -> 403 Forbidden).
+    ClipboardSync {
+        /// Unique ID identifying this pending decision.
+        request_id: String,
+
+        /// The IP address of the sender.
+        ip: PeerIp,
+
+        /// Verified SHA-256 fingerprint (uppercase hex) of the sender's mTLS
+        /// client certificate.
+        sender_fingerprint: String,
+
+        /// Message ID used to deduplicate delivery across LAN and channels.
+        message_id: String,
+
+        /// Display alias reported by the sender.
+        alias: String,
+
+        /// Plaintext clipboard payload (non-empty, <= 48 KiB UTF-8).
+        text: String,
+
+        /// Channel to confirm whether the sender is trusted.
+        decision_tx: oneshot::Sender<bool>,
+    },
 }
 
 /// The application's decision for a prepare-upload request.
@@ -220,6 +249,66 @@ pub(crate) async fn register(
             download,
         },
     })
+}
+
+const CLIPBOARD_SYNC_BODY_LIMIT: usize = 64 * 1024;
+const CLIPBOARD_SYNC_MAX_TEXT_BYTES: usize = 48 * 1024;
+const CLIPBOARD_SYNC_MAX_META_BYTES: usize = 128;
+
+pub(crate) async fn clipboard_sync(
+    req: Request<Incoming>,
+    state: AppState,
+    client_info: RequestClientInfo,
+) -> Result<Response<BoxedBody>, AppError> {
+    let Some(v2) = &state.v2 else {
+        return Err(AppError::Status(StatusCode::NOT_FOUND));
+    };
+
+    // Strict mTLS: plain HTTP and cert-less TLS clients are always rejected.
+    if !client_info.tls {
+        return Err(AppError::Status(StatusCode::FORBIDDEN));
+    }
+    let Some(cert) = client_info.cert.as_deref() else {
+        return Err(AppError::Status(StatusCode::FORBIDDEN));
+    };
+    let sender_fingerprint = fingerprint_from_cert_der(cert);
+
+    let dto = req
+        .into_body()
+        .collect_to_json::<ClipboardSyncDtoV2>(CLIPBOARD_SYNC_BODY_LIMIT)
+        .await?;
+
+    if dto.message_id.trim().is_empty()
+        || dto.message_id.len() > CLIPBOARD_SYNC_MAX_META_BYTES
+        || dto.alias.trim().is_empty()
+        || dto.alias.len() > CLIPBOARD_SYNC_MAX_META_BYTES
+        || dto.text.is_empty()
+        || dto.text.len() > CLIPBOARD_SYNC_MAX_TEXT_BYTES
+    {
+        return Err(AppError::Status(StatusCode::BAD_REQUEST));
+    }
+
+    let request_id = Uuid::new_v4().to_string();
+    let (decision_tx, decision_rx) = oneshot::channel::<bool>();
+
+    v2.event_tx
+        .send(ServerEventV2::ClipboardSync {
+            request_id,
+            ip: client_info.ip,
+            sender_fingerprint,
+            message_id: dto.message_id,
+            alias: dto.alias,
+            text: dto.text,
+            decision_tx,
+        })
+        .await
+        .map_err(|_| AppError::Status(StatusCode::INTERNAL_SERVER_ERROR))?;
+
+    match tokio::time::timeout(std::time::Duration::from_secs(5), decision_rx).await {
+        Ok(Ok(true)) => Ok(Response::new(empty_body())),
+        Ok(Ok(false)) => Err(AppError::Status(StatusCode::FORBIDDEN)),
+        Err(_) | Ok(Err(_)) => Err(AppError::Status(StatusCode::INTERNAL_SERVER_ERROR)),
+    }
 }
 
 pub(crate) async fn info(state: AppState) -> Result<JsonResponse<InfoResponseDtoV2>, AppError> {

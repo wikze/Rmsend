@@ -172,6 +172,32 @@ impl RsHttpClient {
 
         Ok(())
     }
+
+    pub async fn send_clipboard(
+        &self,
+        protocol: ProtocolType,
+        ip: &str,
+        port: u16,
+        message_id: String,
+        alias: String,
+        text: String,
+    ) -> Result<(), RsHttpClientError> {
+        self.inner
+            .send_clipboard(
+                protocol,
+                ip,
+                port,
+                localsend::http::dto_v2::ClipboardSyncDtoV2 {
+                    message_id,
+                    alias,
+                    text,
+                },
+            )
+            .await
+            .map_err(RsHttpClientError::from)?;
+
+        Ok(())
+    }
 }
 
 fn resolve_file_content(

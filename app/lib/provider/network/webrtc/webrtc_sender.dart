@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/file_fallback_service.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
@@ -94,8 +95,11 @@ Future<void> sendFilesViaWebRTC({
       builder: (dialogContext) => AlertDialog(
         title: const Text('外网传输流量提醒'),
         content: Text(
-          '即将通过频道「${channelConfig.name}」向「${target.alias}」发送 ${totalBytes.asReadableFileSize}。\n\n'
-          '系统会优先尝试 P2P 直连；若打洞失败回落到 TURN 中继，将消耗服务器每月流量额度（提醒阈值：${warnMb}MB）。是否继续？',
+          channelConfig.transport == 'mqtt'
+              ? '即将通过免服务器频道「${channelConfig.name}」向「${target.alias}」发送 ${totalBytes.asReadableFileSize}。\n\n'
+                    '文件优先尝试 P2P 点对点直连；若打洞失败，仅 2MB 以内小文件会通过加密信令托底发送。是否继续？'
+              : '即将通过频道「${channelConfig.name}」向「${target.alias}」发送 ${totalBytes.asReadableFileSize}。\n\n'
+                    '系统会优先尝试 P2P 直连；若打洞失败回落到 TURN 中继，将消耗服务器每月流量额度（提醒阈值：${warnMb}MB）。是否继续？',
         ),
         actions: [
           TextButton(
@@ -155,6 +159,7 @@ Future<void> sendFilesViaWebRTC({
 
   unawaited(
     _runSendFlow(
+      ref: ref,
       connection: connection,
       channelConfig: channelConfig,
       targetSignalingId: target.signalingId!,
@@ -168,6 +173,7 @@ Future<void> sendFilesViaWebRTC({
 }
 
 Future<void> _runSendFlow({
+  required Ref ref,
   required LsSignalingConnection connection,
   required ChannelConfig channelConfig,
   required String targetSignalingId,
@@ -183,6 +189,69 @@ Future<void> _runSendFlow({
   var notificationStarted = false;
   int? transferStartMs;
   var lastUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+  var p2pEstablished = false;
+  var declinedOrPinFailed = false;
+  var fallbackTriggered = false;
+
+  Future<void> trySmallFileFallbackOrFail(String reason) async {
+    if (fallbackTriggered || session.cancelled || session.isDone) {
+      return;
+    }
+    fallbackTriggered = true;
+    if (totalBytes <= maxSignalingFileFallbackBytes) {
+      session.updateWith(label: 'P2P 直连失败，正在通过加密信令托底发送 (≤2MB)...', progress: 0);
+      try {
+        final e2eKey = ref.read(signalingProvider).channelE2eKeys[channelConfig.id];
+        await ref
+            .read(fileFallbackProvider)
+            .sendFilesViaSignalingFallback(
+              connection: connection,
+              channelConfig: channelConfig,
+              e2eKey: e2eKey,
+              targetSignalingId: targetSignalingId,
+              files: fileMap.values.toList(),
+              onProgress: (fileName, sent, total) {
+                session.updateWith(
+                  label: '信令托底发送：$fileName',
+                  progress: (sent / (total > 0 ? total : 1)).clamp(0.0, 1.0),
+                  statsText: formatWebRtcTransferStats(sentBytes: sent, totalBytes: total),
+                );
+              },
+              isCancelled: () => session.cancelled,
+            );
+        if (!session.cancelled && !session.isDone) {
+          session.update(
+            _WebRTCSendUiState(
+              label: '发送完成（加密信令托底）',
+              progress: 1,
+              done: true,
+              statsText: formatWebRtcTransferStats(sentBytes: totalBytes, totalBytes: totalBytes),
+            ),
+          );
+        }
+      } catch (fallbackErr) {
+        if (!session.cancelled && !session.isDone) {
+          session.update(
+            _WebRTCSendUiState(
+              label: 'P2P 与信令托底均失败：$fallbackErr',
+              progress: session.currentProgress,
+              done: true,
+              isError: true,
+            ),
+          );
+        }
+      }
+    } else {
+      session.update(
+        _WebRTCSendUiState(
+          label: 'P2P 打洞失败（$reason），文件超过 2MB 托底上限。建议同 Wi-Fi 局域网直连，或在频道设置中配置免费/自建 TURN 中继。',
+          progress: session.currentProgress,
+          done: true,
+          isError: true,
+        ),
+      );
+    }
+  }
 
   void updateTransferProgress(String fileName, int sentBytes, int denom, {bool force = false}) {
     final now = DateTime.now();
@@ -234,19 +303,27 @@ Future<void> _runSendFlow({
         case RTCStatus_SdpExchanged():
           session.updateWith(label: '已交换连接信息，正在打洞/中继...');
         case RTCStatus_Connected():
+          p2pEstablished = true;
           session.updateWith(label: '已连接，等待对方确认接收...');
         case RTCStatus_PinRequired():
           session.updateWith(label: '需要验证 PIN...');
         case RTCStatus_TooManyAttempts():
+          declinedOrPinFailed = true;
           session.update(const _WebRTCSendUiState(label: 'PIN 错误次数过多', progress: 0, done: true, isError: true));
         case RTCStatus_Declined():
+          declinedOrPinFailed = true;
           session.update(const _WebRTCSendUiState(label: '对方已拒绝接收', progress: 0, done: true));
         case RTCStatus_Sending():
+          p2pEstablished = true;
           session.updateWith(label: '正在发送文件...');
         case RTCStatus_Finished():
           session.update(const _WebRTCSendUiState(label: '发送完成', progress: 1, done: true));
         case RTCStatus_Error(field0: final err):
-          session.update(_WebRTCSendUiState(label: '传输失败：$err', progress: session.currentProgress, done: true, isError: true));
+          if (!p2pEstablished && !declinedOrPinFailed) {
+            unawaited(trySmallFileFallbackOrFail(err));
+          } else {
+            session.update(_WebRTCSendUiState(label: '传输失败：$err', progress: session.currentProgress, done: true, isError: true));
+          }
       }
     });
 
@@ -265,9 +342,10 @@ Future<void> _runSendFlow({
     });
 
     final selectedIds = await controller.listenSelectedFiles();
-    if (session.cancelled) {
+    if (session.cancelled || fallbackTriggered) {
       return;
     }
+    p2pEstablished = true;
     if (selectedIds.isEmpty) {
       session.update(const _WebRTCSendUiState(label: '对方未选择任何文件', progress: 0, done: true));
       return;
@@ -337,15 +415,19 @@ Future<void> _runSendFlow({
       );
     }
   } catch (e) {
-    if (!session.cancelled && !session.isDone) {
-      session.update(
-        _WebRTCSendUiState(
-          label: '发送失败：$e',
-          progress: session.currentProgress,
-          done: true,
-          isError: true,
-        ),
-      );
+    if (!session.cancelled && !session.isDone && !fallbackTriggered) {
+      if (!p2pEstablished && !declinedOrPinFailed) {
+        await trySmallFileFallbackOrFail(e.toString());
+      } else {
+        session.update(
+          _WebRTCSendUiState(
+            label: '发送失败：$e',
+            progress: session.currentProgress,
+            done: true,
+            isError: true,
+          ),
+        );
+      }
     }
   } finally {
     if (notificationStarted) {

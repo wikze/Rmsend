@@ -184,6 +184,21 @@ impl LsHttpClient {
             LsHttpClient::V3(client) => client.cancel(protocol, ip, port, session_id).await,
         }
     }
+
+    pub async fn send_clipboard(
+        &self,
+        protocol: model::discovery::ProtocolType,
+        ip: &str,
+        port: u16,
+        dto: http::dto_v2::ClipboardSyncDtoV2,
+    ) -> Result<(), ClientError> {
+        match self {
+            LsHttpClient::V2(client) => client.send_clipboard(protocol, ip, port, dto).await,
+            LsHttpClient::V3(_) => Err(ClientError::Other(anyhow::anyhow!(
+                "Clipboard sync is only supported on v2 client"
+            ))),
+        }
+    }
 }
 
 /// Builds a streaming request body from the file content, invoking `progress`

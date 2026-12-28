@@ -1,7 +1,7 @@
 # Rmsend
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../../LICENSE)
-[![Version](https://img.shields.io/badge/Version-v1.20.0-teal.svg)](../../app/assets/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.21.0-teal.svg)](../../app/assets/CHANGELOG.md)
 [![Build](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml/badge.svg)](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml)
 [![Based on LocalSend](https://img.shields.io/badge/Based_on-LocalSend_v1.19.2-orange.svg)](https://github.com/localsend/localsend)
 
@@ -14,6 +14,9 @@ While staying **100% LAN-interoperable with official LocalSend** (same port `533
 ## What's New vs Upstream LocalSend (`v1.19.2`)
 
 - **LAN / Public Dual-Mode Send View**: Clearly separates local and channel peers, defaulting to **LAN-first routing** when a peer is reachable on both networks (with a manual *Force WAN* toggle and configurable WAN file-size warnings).
+- **Zero-Server Public Signaling & 2 MB Fallback**: Choose *Zero-Server* mode with public MQTT-over-WSS multi-broker failover (mandatory password, SHA-256 opaque topics, full-frame `ChaCha20-Poly1305` E2E encryption). Files always prefer WebRTC P2P; only **≤ 2 MB** files fall back to encrypted chunked signaling when P2P fails.
+- **LAN Trusted Clipboard & Android Background Sync**: Sync clipboard directly across explicitly trusted LAN peers without joining any channel (strict mutual TLS fingerprint verification, plaintext HTTP rejected, unified `messageId` deduplication). Android adds a Quick Settings Tile (*推送剪贴板*), optional persistent silent push notification, and optional **Shizuku** true background clipboard monitor with guided setup.
+- **Server Profiles, Scoped Guest Tickets & Encrypted Backups**: Manage reusable self-hosted servers from both *Channels* and *Settings*, test connectivity/auth live, sync edits across linked channels, issue **single-channel guest tickets** (`tkt_`) when sharing with friends, and back up/restore servers with password-encrypted `rmsend://server?e=...` links.
 - **Password-Protected Multi-Channel Networking**: Connect to multiple self-hosted or shared signaling servers simultaneously (`PBKDF2-HMAC-SHA256` + `HKDF-SHA256` + `ChaCha20-Poly1305` E2E encryption with downgrade protection, header-based `X-Channel-Auth` / `Authorization: Bearer` auth kept out of URL logs), WebRTC P2P + `coturn` TURN fallback, real-time speed/ETA & cancellable sending, foreground keepalive notifications, and instant reconnect on network switch.
 - **Per-Channel Chat Tab**: Isolated room per channel (plus a LAN room compatible with LocalSend v2 `.txt` messages), instant E2E text with per-room local persistence and short-lived in-memory offline replay, clickable URLs, one-tap copy, and inline file attachments.
 - **Privacy-Bounded Clipboard Sync**: Hard-restricted to **personal channels only** (blocked on shared channels and LAN). Continuous 1.2s polling is **OFF by default** (zero idle timer); mobile devices default to one-shot foreground-resume sync (friendly to Xiaomi/HyperOS) plus Android notification one-tap Copy and anti-loop protection.

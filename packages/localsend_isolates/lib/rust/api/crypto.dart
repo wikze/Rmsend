@@ -51,6 +51,18 @@ Future<RsEncryptedText> encryptChannelText({required List<int> e2EKey, required 
 Future<String> decryptChannelText({required List<int> e2EKey, required String channelId, required String nonce, required String payload}) =>
     RustLib.instance.api.crateApiCryptoDecryptChannelText(e2EKey: e2EKey, channelId: channelId, nonce: nonce, payload: payload);
 
+/// Derives a scoped single-channel guest ticket from a server access token.
+Future<String> deriveChannelTicket({required String serverToken, required String channelId}) =>
+    RustLib.instance.api.crateApiCryptoDeriveChannelTicket(serverToken: serverToken, channelId: channelId);
+
+/// Encrypts a server profile JSON payload using a user-chosen security password.
+Future<String> encryptServerConfig({required String password, required String plaintext}) =>
+    RustLib.instance.api.crateApiCryptoEncryptServerConfig(password: password, plaintext: plaintext);
+
+/// Decrypts an encrypted server profile JSON payload produced by [encrypt_server_config].
+Future<String> decryptServerConfig({required String password, required String encoded}) =>
+    RustLib.instance.api.crateApiCryptoDecryptServerConfig(password: password, encoded: encoded);
+
 class KeyPair {
   final String privateKey;
   final String publicKey;

@@ -56,6 +56,15 @@ abstract class RsHttpClient implements RustOpaqueInterface {
     required RegisterDto payload,
   });
 
+  Future<void> sendClipboard({
+    required ProtocolType protocol,
+    required String ip,
+    required int port,
+    required String messageId,
+    required String alias,
+    required String text,
+  });
+
   /// Uploads a single file, emitting [RsUploadEvent]s on [sink].
   ///
   /// Failures are emitted as [RsUploadEvent::Failed] instead of being

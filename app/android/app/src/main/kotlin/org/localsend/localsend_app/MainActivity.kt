@@ -16,9 +16,12 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -37,7 +40,10 @@ private const val REQUEST_CODE_PICK_FILE = 3
 private const val REQUEST_CODE_LOCAL_NETWORK = 4
 private const val REQUEST_CODE_POST_NOTIFICATIONS = 5
 private const val REQUEST_CODE_SCAN_QR = 6
+private const val REQUEST_CODE_SHIZUKU = 7
 private const val MESSAGE_NOTIFICATION_CHANNEL_ID = "rmsend_messages"
+private const val QUICK_PUSH_NOTIFICATION_CHANNEL_ID = "rmsend_quick_push"
+private const val QUICK_PUSH_NOTIFICATION_ID = 9001
 
 // Not available as a constant in compileSdk 36.
 private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -75,6 +81,34 @@ class MainActivity : FlutterActivity() {
     // Overriding the static methods we need from the Java class, as described
     // in the documentation of `FlutterActivity.NewEngineIntentBuilder`
     companion object {
+        @Volatile
+        private var activeChannel: MethodChannel? = null
+
+        @Volatile
+        private var pendingQuickPushClipboard: String? = null
+
+        fun deliverQuickPushClipboard(context: Context, text: String) {
+            val channel = activeChannel
+            if (channel != null) {
+                Handler(Looper.getMainLooper()).post {
+                    channel.invokeMethod("onQuickPushClipboard", text)
+                }
+            } else {
+                pendingQuickPushClipboard = text
+                val launchIntent = createDefaultIntent(context).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(launchIntent)
+            }
+        }
+
+        fun deliverBackgroundClipboard(text: String) {
+            val channel = activeChannel ?: return
+            Handler(Looper.getMainLooper()).post {
+                channel.invokeMethod("onBackgroundClipboardChanged", text)
+            }
+        }
+
         fun withNewEngine(): NewEngineIntentBuilder {
             return NewEngineIntentBuilder(MainActivity::class.java)
         }
@@ -84,12 +118,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var currentMethodChannel: MethodChannel? = null
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        ShizukuClipboardMonitor.stop()
+        if (activeChannel === currentMethodChannel) {
+            activeChannel = null
+        }
+        currentMethodChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             CHANNEL
-        ).setMethodCallHandler { call, result ->
+        )
+        currentMethodChannel = channel
+        activeChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickDirectory" -> {
                     pendingResult = result
@@ -158,6 +206,85 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "showMessageNotification" -> handleShowMessageNotification(call, result)
+
+                "setQuickPushNotification" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    result.success(updateQuickPushNotification(enabled))
+                }
+
+                "consumePendingQuickPushClipboard" -> {
+                    val pending = pendingQuickPushClipboard
+                    pendingQuickPushClipboard = null
+                    result.success(pending)
+                }
+
+                "showToast" -> {
+                    val message = call.argument<String>("message")
+                    if (!message.isNullOrEmpty()) {
+                        Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                    }
+                    result.success(null)
+                }
+
+                "getShizukuStatus" -> {
+                    result.success(ShizukuClipboardMonitor.getStatus(applicationContext))
+                }
+
+                "requestShizukuPermission" -> {
+                    ShizukuClipboardMonitor.requestPermission(REQUEST_CODE_SHIZUKU) { granted ->
+                        Handler(Looper.getMainLooper()).post {
+                            result.success(granted)
+                        }
+                    }
+                }
+
+                "setShizukuClipboardMonitor" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    if (enabled) {
+                        val started = ShizukuClipboardMonitor.start(applicationContext) { text ->
+                            deliverBackgroundClipboard(text)
+                        }
+                        result.success(started)
+                    } else {
+                        ShizukuClipboardMonitor.stop()
+                        result.success(true)
+                    }
+                }
+
+                "markNativeClipboardKnown" -> {
+                    val text = call.argument<String>("text")
+                    if (text != null) {
+                        ShizukuClipboardMonitor.markKnownText(text)
+                    }
+                    result.success(null)
+                }
+
+                "openShizukuApp" -> {
+                    val intent = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                }
+
+                "openBatteryOptimizationSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.parse("package:$packageName")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(fallback)
+                    }
+                    result.success(true)
+                }
 
                 "scanQrCode" -> {
                     pendingResult = result
@@ -260,6 +387,66 @@ class MainActivity : FlutterActivity() {
 
         notificationManager.notify(notificationId, notification)
         result.success(true)
+    }
+
+    private fun updateQuickPushNotification(enabled: Boolean): Boolean {
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!enabled) {
+            notificationManager.cancel(QUICK_PUSH_NOTIFICATION_ID)
+            return true
+        }
+        if (!hasNotificationPermission()) {
+            return false
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                QUICK_PUSH_NOTIFICATION_CHANNEL_ID,
+                "剪贴板快捷推送",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+
+        val captureIntent = Intent(this, ClipboardCaptureActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        }
+        val capturePendingIntent = PendingIntent.getActivity(
+            this,
+            QUICK_PUSH_NOTIFICATION_ID,
+            captureIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, QUICK_PUSH_NOTIFICATION_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val pushAction = Notification.Action.Builder(
+            null,
+            "立即推送",
+            capturePendingIntent,
+        ).build()
+
+        val notification = builder
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Rmsend 剪贴板快捷推送")
+            .setContentText("点此立即推送剪贴板到电脑（无需切回应用）")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(capturePendingIntent)
+            .addAction(pushAction)
+            .build()
+
+        notificationManager.notify(QUICK_PUSH_NOTIFICATION_ID, notification)
+        return true
     }
 
     /// Absolute path of the shared "Download" directory (usually /storage/emulated/0/Download).

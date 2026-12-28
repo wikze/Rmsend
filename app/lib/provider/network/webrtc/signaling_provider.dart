@@ -13,6 +13,7 @@ import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
+import 'package:localsend_app/provider/network/webrtc/file_fallback_service.dart';
 import 'package:localsend_app/provider/network/webrtc/webrtc_receiver.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
@@ -102,7 +103,6 @@ class SignalingService extends ReduxNotifier<SignalingState> {
   final PersistenceService _persistence;
   final Ref _ref;
   final Map<String, _ActiveChannelLoop> _loops = {};
-  final Set<String> _seenClipboardIds = {};
   DateTime? _lastOfflineToastAt;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _reconnectDebounce;
@@ -340,6 +340,21 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
       return;
     }
 
+    if (config.transport == 'mqtt' && config.password.isEmpty) {
+      ref
+          .redux(signalingProvider)
+          .dispatch(
+            _SetChannelStatusAction(
+              channelConfigId: config.id,
+              status: const ChannelConnectionStatus(
+                phase: ChannelConnectionPhase.authFailed,
+                errorMessage: '免服务器模式必须设置频道密码以保障端到端加密',
+              ),
+            ),
+          );
+      return;
+    }
+
     // Derive channel auth token & E2E encryption key off the main thread if password is set.
     ChannelAuth? channelAuth;
     if (config.password.isNotEmpty) {
@@ -383,32 +398,46 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
       LsSignalingConnection? connection;
       String? lastError;
 
-      final stream = connectWithChannel(
-        uri: config.serverUrl.trim(),
-        info: ProposingClientInfo(
-          alias: settings.alias,
-          version: protocolVersion,
-          deviceModel: deviceInfo.deviceModel,
-          deviceType: deviceInfo.deviceType.toRustDeviceType(),
-          token: ownFingerprint,
-        ),
-        privateKey: activePrivateKey,
-        channel: channelAuth,
-        cancelToken: cancelToken,
-        onConnection: (c) {
-          connection = c;
-          if (_isCurrentLoop(signalingService)) {
-            ref
-                .redux(signalingProvider)
-                .dispatch(
-                  _SetConnectionAction(
-                    channelConfigId: config.id,
-                    connection: c,
-                  ),
-                );
-          }
-        },
+      final info = ProposingClientInfo(
+        alias: settings.alias,
+        version: protocolVersion,
+        deviceModel: deviceInfo.deviceModel,
+        deviceType: deviceInfo.deviceType.toRustDeviceType(),
+        token: ownFingerprint,
       );
+
+      void onConn(LsSignalingConnection c) {
+        connection = c;
+        if (_isCurrentLoop(signalingService)) {
+          ref
+              .redux(signalingProvider)
+              .dispatch(
+                _SetConnectionAction(
+                  channelConfigId: config.id,
+                  connection: c,
+                ),
+              );
+        }
+      }
+
+      final stream = config.transport == 'mqtt'
+          ? connectMqttChannel(
+              brokerUrls: config.serverUrl.trim().isNotEmpty ? [config.serverUrl.trim()] : const [],
+              info: info,
+              privateKey: activePrivateKey,
+              channelId: config.channelId.trim(),
+              password: config.password,
+              cancelToken: cancelToken,
+              onConnection: onConn,
+            )
+          : connectWithChannel(
+              uri: config.serverUrl.trim(),
+              info: info,
+              privateKey: activePrivateKey,
+              channel: channelAuth,
+              cancelToken: cancelToken,
+              onConnection: onConn,
+            );
 
       try {
         await for (final message in stream) {
@@ -680,6 +709,19 @@ Future<void> _handleIncomingRelayText(
     return;
   }
 
+  if (relayed.kind == ChannelMessageKind.fileFallback) {
+    final state = ref.read(signalingProvider);
+    await ref
+        .read(fileFallbackProvider)
+        .handleIncomingFrame(
+          config: config,
+          connection: state.connections[config.id],
+          e2eKey: state.channelE2eKeys[config.id],
+          relayed: relayed,
+        );
+    return;
+  }
+
   final isClipboard = relayed.kind == ChannelMessageKind.clipboard;
   // Hard privacy boundary: reject clipboard sync messages on shared channels.
   if (isClipboard && !config.isPersonal) {
@@ -722,29 +764,14 @@ Future<void> _handleIncomingRelayText(
   final notificationId = messageId.hashCode & 0x7fffffff;
 
   if (isClipboard) {
-    // Deduplicate with FIFO eviction and keep clipboard sync out of the chat timeline.
-    final seen = signalingService._seenClipboardIds;
-    if (seen.contains(messageId)) {
-      return;
-    }
-    while (seen.length >= 200) {
-      seen.remove(seen.first);
-    }
-    seen.add(messageId);
-    if (!relayed.offline && msgState.autoCopyIncomingClipboard) {
-      ref.read(clipboardSyncProvider).markLocalClipboardKnown(plaintext);
-      try {
-        await Clipboard.setData(ClipboardData(text: plaintext));
-      } catch (e) {
-        _logger.warning('Failed to auto-apply incoming clipboard', e);
-      }
-    }
-    await showMessageNotificationAndroid(
-      title: '剪贴板已同步 · ${relayed.sender.alias}',
-      body: plaintext,
-      copyText: plaintext,
-      notificationId: notificationId,
-    );
+    await ref
+        .read(clipboardSyncProvider)
+        .handleIncomingClipboard(
+          messageId: messageId,
+          senderAlias: relayed.sender.alias,
+          text: plaintext,
+          isOffline: relayed.offline,
+        );
     return;
   }
 

@@ -165,6 +165,18 @@ class HttpServerFailFileDownloadTask implements BaseHttpServerTask {
   });
 }
 
+/// Answers a pending [HttpServerClipboardSyncEvent] with whether the sender's
+/// verified mTLS certificate fingerprint is trusted.
+class HttpServerClipboardSyncDecisionTask implements BaseHttpServerTask {
+  final String requestId;
+  final bool accept;
+
+  HttpServerClipboardSyncDecisionTask({
+    required this.requestId,
+    required this.accept,
+  });
+}
+
 /// A message sent from the server isolate to the main isolate.
 sealed class HttpServerEvent {}
 
@@ -353,6 +365,27 @@ class HttpServerListenerFailedEvent extends HttpServerEvent {
 
   HttpServerListenerFailedEvent({
     required this.error,
+  });
+}
+
+/// A trusted peer pushed clipboard text over mutual TLS via
+/// `POST /api/rmsend/v1/clipboard`.
+/// Must be answered with [HttpServerClipboardSyncDecisionTask].
+class HttpServerClipboardSyncEvent extends HttpServerEvent {
+  final String requestId;
+  final String ip;
+  final String senderFingerprint;
+  final String messageId;
+  final String alias;
+  final String text;
+
+  HttpServerClipboardSyncEvent({
+    required this.requestId,
+    required this.ip,
+    required this.senderFingerprint,
+    required this.messageId,
+    required this.alias,
+    required this.text,
   });
 }
 
@@ -553,6 +586,24 @@ Future<void> setupHttpServerIsolate(
                 case RsServerEvent_ListenerFailed(:final error):
                   ref.read(_receiveSessionProvider).session = null;
                   emit(HttpServerListenerFailedEvent(error: error));
+                case RsServerEvent_ClipboardSync(
+                  :final requestId,
+                  :final ip,
+                  :final senderFingerprint,
+                  :final messageId,
+                  :final alias,
+                  :final text,
+                ):
+                  emit(
+                    HttpServerClipboardSyncEvent(
+                      requestId: requestId,
+                      ip: ip,
+                      senderFingerprint: senderFingerprint,
+                      messageId: messageId,
+                      alias: alias,
+                      text: text,
+                    ),
+                  );
               }
             }
           } finally {
@@ -612,6 +663,18 @@ Future<void> setupHttpServerIsolate(
                 sessionId: failTask.sessionId,
                 fileId: failTask.fileId,
               );
+          return;
+        case HttpServerClipboardSyncDecisionTask decisionTask:
+          try {
+            await ref
+                .read(httpServerProvider)
+                .respondClipboardSync(
+                  requestId: decisionTask.requestId,
+                  accept: decisionTask.accept,
+                );
+          } catch (e) {
+            _logger.warning('Failed to respond to clipboard sync decision', e);
+          }
           return;
       }
     },

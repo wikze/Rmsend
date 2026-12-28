@@ -7,14 +7,20 @@ import 'package:flutter/widgets.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
+import 'package:localsend_app/provider/trusted_lan_clipboard_provider.dart';
+import 'package:localsend_app/util/native/channel/android_channel.dart';
+import 'package:logging/logging.dart';
 import 'package:refena_flutter/refena_flutter.dart';
+
+final _logger = Logger('ClipboardSync');
 
 final clipboardSyncProvider = Provider<ClipboardSyncService>((ref) {
   return ClipboardSyncService(ref);
 });
 
-/// Syncs local clipboard updates ONLY to connected personal channels
-/// (`ChannelConfig.isPersonal == true`).
+/// Syncs local clipboard updates to:
+/// 1. Connected personal channels (`ChannelConfig.isPersonal == true`).
+/// 2. Explicitly trusted LAN devices (`trustedLanClipboardProvider`, HTTPS mTLS only).
 ///
 /// By design, continuous 1.2s polling is OFF by default so no idle timer runs.
 /// When [syncClipboardOnResumeProvider] is enabled on mobile (e.g. Xiaomi/HyperOS),
@@ -22,8 +28,13 @@ final clipboardSyncProvider = Provider<ClipboardSyncService>((ref) {
 ///
 /// Anti-loop protection: callers MUST invoke [markLocalClipboardKnown] before
 /// writing any received text into the local clipboard so it is never echoed back.
+///
+/// Unified deduplication: incoming clipboard messages from both LAN and personal
+/// channels share [_seenClipboardIds] so dual-reachable peers never double-apply
+/// or double-notify.
 class ClipboardSyncService with WidgetsBindingObserver {
   final Ref _ref;
+  final Set<String> _seenClipboardIds = {};
   String? _lastSeenClipboard;
   Timer? _timer;
   Timer? _resumeTimer;
@@ -46,7 +57,7 @@ class ClipboardSyncService with WidgetsBindingObserver {
     _started = true;
     WidgetsBinding.instance.addObserver(this);
     syncPollingTimer();
-    if (_isMobile && _ref.read(syncClipboardOnResumeProvider) && _hasConnectedPersonalChannel()) {
+    if (_isMobile && _ref.read(syncClipboardOnResumeProvider) && _hasSyncTargets()) {
       _pendingColdStartSync = false;
       _scheduleResumeSync();
     }
@@ -94,16 +105,90 @@ class ClipboardSyncService with WidgetsBindingObserver {
     _scheduleResumeSync();
   }
 
-  /// Records [text] as already known locally so the watcher will not re-broadcast it.
+  /// Records [text] as already known locally so neither Dart polling nor the
+  /// Android Shizuku background monitor re-broadcasts it.
   void markLocalClipboardKnown(String text) {
     _lastSeenClipboard = text;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      unawaited(markNativeClipboardKnownAndroid(text));
+    }
+  }
+
+  /// Handles an incoming clipboard payload from either a personal channel or a
+  /// verified trusted LAN peer. Returns `true` if applied/notified, or `false`
+  /// if ignored as a duplicate [messageId].
+  Future<bool> handleIncomingClipboard({
+    required String messageId,
+    required String senderAlias,
+    required String text,
+    bool isOffline = false,
+    String? sourceTag,
+  }) async {
+    if (_seenClipboardIds.contains(messageId)) {
+      return false;
+    }
+    while (_seenClipboardIds.length >= 200) {
+      _seenClipboardIds.remove(_seenClipboardIds.first);
+    }
+    _seenClipboardIds.add(messageId);
+
+    final msgState = _ref.read(channelMessagesProvider);
+    if (!isOffline && msgState.autoCopyIncomingClipboard) {
+      markLocalClipboardKnown(text);
+      try {
+        await Clipboard.setData(ClipboardData(text: text));
+      } catch (e) {
+        _logger.warning('Failed to auto-apply incoming clipboard', e);
+      }
+    }
+
+    final title = sourceTag != null ? '剪贴板已同步 ($sourceTag) · $senderAlias' : '剪贴板已同步 · $senderAlias';
+    await showMessageNotificationAndroid(
+      title: title,
+      body: text,
+      copyText: text,
+      notificationId: messageId.hashCode & 0x7fffffff,
+    );
+    return true;
+  }
+
+  /// Pushes clipboard text captured by Android's translucent quick-push activity
+  /// (Quick Settings Tile or persistent notification) to all available targets.
+  Future<ClipboardPushResult> quickPushFromNative(String text) async {
+    if (text.trim().isEmpty) {
+      return const ClipboardPushResult(lanCount: 0, channelCount: 0, errorMessage: '本机剪贴板为空');
+    }
+    if (utf8.encode(text).length > maxChannelTextUtf8Bytes) {
+      return const ClipboardPushResult(
+        lanCount: 0,
+        channelCount: 0,
+        errorMessage: '剪贴板超过 ${maxChannelTextUtf8Bytes ~/ 1024}KB 上限',
+      );
+    }
+    markLocalClipboardKnown(text);
+    return pushClipboardToTargets(ref: _ref, text: text);
+  }
+
+  /// Handles clipboard text captured silently in the background via Shizuku.
+  Future<void> pushFromBackgroundMonitor(String text) async {
+    if (text.trim().isEmpty || text == _lastSeenClipboard) {
+      return;
+    }
+    if (utf8.encode(text).length > maxChannelTextUtf8Bytes) {
+      return;
+    }
+    if (!_hasSyncTargets()) {
+      return;
+    }
+    _lastSeenClipboard = text;
+    await pushClipboardToTargets(ref: _ref, text: text);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _inForeground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed && _ref.read(syncClipboardOnResumeProvider)) {
-      if (_hasConnectedPersonalChannel()) {
+      if (_hasSyncTargets()) {
         _pendingColdStartSync = false;
         _scheduleResumeSync();
       } else {
@@ -119,6 +204,10 @@ class ClipboardSyncService with WidgetsBindingObserver {
       return false;
     }
     return _ref.read(channelsProvider).any((c) => c.enabled && c.isPersonal && connections.containsKey(c.id));
+  }
+
+  bool _hasSyncTargets() {
+    return _hasConnectedPersonalChannel() || _ref.read(trustedLanClipboardProvider).isNotEmpty;
   }
 
   void _scheduleResumeSync() {
@@ -145,7 +234,7 @@ class ClipboardSyncService with WidgetsBindingObserver {
       if (_isMobile && !_inForeground) {
         return;
       }
-      if (!_hasConnectedPersonalChannel()) {
+      if (!_hasSyncTargets()) {
         return;
       }
 
@@ -166,7 +255,7 @@ class ClipboardSyncService with WidgetsBindingObserver {
       }
 
       _lastSeenClipboard = text;
-      await pushClipboardToPersonalChannels(ref: _ref, text: text);
+      await pushClipboardToTargets(ref: _ref, text: text);
     } catch (_) {
       // Ignore transient platform clipboard access denials.
     } finally {

@@ -54,6 +54,32 @@ pub async fn connect(
     connect_with_channel(sink, uri, info, private_key, None, &cancel_token, on_connection).await;
 }
 
+/// Result of testing connectivity and optional access token auth for a signaling server.
+pub struct RsSignalingProbeResult {
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: u32,
+    pub message: String,
+}
+
+/// Tests WebSocket reachability and optional `SERVER_ACCESS_TOKEN` auth without keeping a session open.
+pub async fn probe_signaling_server(
+    uri: String,
+    server_token: Option<String>,
+) -> RsSignalingProbeResult {
+    let result = localsend::webrtc::signaling::probe_signaling_server(
+        &uri,
+        server_token.as_deref(),
+    )
+    .await;
+    RsSignalingProbeResult {
+        ok: result.ok,
+        status_code: result.status_code,
+        latency_ms: result.latency_ms,
+        message: result.message,
+    }
+}
+
 pub async fn connect_with_channel(
     sink: StreamSink<WsServerMessage>,
     uri: String,
@@ -84,6 +110,77 @@ pub async fn connect_with_channel(
             return;
         }
         result = SignalingConnection::connect_with_channel(uri, &client_info, channel.as_ref()) => {
+            match result {
+                Ok(connection) => connection,
+                Err(e) => {
+                    let _ = sink.add_error(e.to_string());
+                    return;
+                }
+            }
+        }
+    };
+
+    let (managed_connection, mut rx) = connection.start_listener();
+    on_connection(LsSignalingConnection {
+        inner: Arc::new(managed_connection),
+    })
+    .await;
+
+    loop {
+        tokio::select! {
+            _ = cancel_token.inner.cancelled() => {
+                break;
+            }
+            message = rx.recv() => {
+                let Some(message) = message else {
+                    break;
+                };
+                if sink.add(message).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Connects to a zero-server public MQTT-over-WSS signaling channel.
+/// Every room frame is end-to-end encrypted with ChaCha20-Poly1305 before publishing.
+pub async fn connect_mqtt_channel(
+    sink: StreamSink<WsServerMessage>,
+    broker_urls: Vec<String>,
+    info: ProposingClientInfo,
+    private_key: String,
+    channel_id: String,
+    password: String,
+    cancel_token: &crate::api::cancel::RsCancellationToken,
+    on_connection: impl Fn(LsSignalingConnection) -> DartFnFuture<()>,
+) {
+    let signing_key = match localsend::crypto::token::parse_private_key(&private_key) {
+        Ok(key) => key,
+        Err(err) => {
+            let _ = sink.add_error(anyhow::anyhow!(
+                "Invalid private key (len={}): {err}",
+                private_key.len()
+            ));
+            return;
+        }
+    };
+
+    let Ok(client_info) = info.sign(&signing_key) else {
+        let _ = sink.add_error(anyhow::anyhow!("Invalid client info"));
+        return;
+    };
+
+    let connection = tokio::select! {
+        _ = cancel_token.inner.cancelled() => {
+            return;
+        }
+        result = localsend::webrtc::mqtt_signaling::connect_mqtt_signaling(
+            &broker_urls,
+            &client_info,
+            &channel_id,
+            &password,
+        ) => {
             match result {
                 Ok(connection) => connection,
                 Err(e) => {
@@ -519,6 +616,7 @@ pub enum _WsServerMessage {
 pub enum _ChannelMessageKind {
     Text,
     Clipboard,
+    FileFallback,
 }
 
 #[frb(mirror(WsServerRelayTextMessage))]
