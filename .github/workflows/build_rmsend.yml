@@ -150,6 +150,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v7
         with:
+          pattern: rmsend-*
           path: dist
           merge-multiple: true
 
