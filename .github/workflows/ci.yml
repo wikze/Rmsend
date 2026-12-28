@@ -90,6 +90,8 @@ jobs:
         run: cargo test --package server
       - name: Check (plugin crate, CLI)
         run: cargo check --package rust_lib_localsend_app --package localsend-cli
+      - name: Check (server release features)
+        run: cargo check --package server
 
   packaging:
     runs-on: ubuntu-latest
