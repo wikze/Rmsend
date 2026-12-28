@@ -1,7 +1,7 @@
 # Rmsend
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../../LICENSE)
-[![Version](https://img.shields.io/badge/Version-v1.21.0-teal.svg)](../../app/assets/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-teal.svg)](../../app/assets/CHANGELOG.md)
 [![Build](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml/badge.svg)](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml)
 [![Based on LocalSend](https://img.shields.io/badge/Based_on-LocalSend_v1.19.2-orange.svg)](https://github.com/localsend/localsend)
 

@@ -283,7 +283,7 @@ Future<ServerProfile?> showServerProfileEditDialog(
   BuildContext context, {
   ServerProfile? existing,
 }) {
-  return showDialog<ServerProfile>(
+  return showRmsendResponsiveForm<ServerProfile>(
     context: context,
     builder: (_) => _ServerProfileEditDialog(existing: existing),
   );
@@ -383,98 +383,111 @@ class _ServerProfileEditDialogState extends State<_ServerProfileEditDialog> {
     );
   }
 
-  InputDecoration _dec(String label, {String? hintText, String? helperText, Widget? suffixIcon}) {
-    return InputDecoration(
-      labelText: label,
-      hintText: hintText,
-      helperText: helperText,
-      suffixIcon: suffixIcon,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return AlertDialog(
-      title: Text(widget.existing == null ? '新建自建服务器' : '编辑服务器配置'),
-      content: SizedBox(
-        width: 440,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(controller: _nameController, decoration: _dec('服务器名称（如：阿里云主节点）')),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _urlController,
-                decoration: _dec('信令服务器 URL', hintText: 'wss://rmsend.example.com/v1/ws'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _tokenController,
-                obscureText: _obscureToken,
-                decoration: _dec(
-                  '服务器安全密码 / 访问令牌（可选）',
-                  helperText: '对应服务端 SERVER_ACCESS_TOKEN；朋友分享将自动生成受限票据',
-                  suffixIcon: IconButton(
-                    onPressed: () => setState(() => _obscureToken = !_obscureToken),
-                    icon: Icon(_obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return RmsendResponsiveFormDialog(
+      title: widget.existing == null ? '新建自建服务器' : '编辑服务器配置',
+      mobileActions: [
+        FilledButton(onPressed: _save, child: const Text('保存')),
+      ],
+      desktopActions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('取消')),
+        FilledButton(onPressed: _save, child: const Text('保存')),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          RmsendSectionCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('基本信息与连接', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 12),
+                TextField(controller: _nameController, decoration: rmsendFieldDecoration(context, '服务器名称（如：阿里云主节点）')),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _urlController,
+                  keyboardType: TextInputType.url,
+                  decoration: rmsendFieldDecoration(context, '信令服务器 URL', hintText: 'wss://rmsend.example.com/v1/ws'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _tokenController,
+                  obscureText: _obscureToken,
+                  decoration: rmsendFieldDecoration(
+                    context,
+                    '服务器安全密码 / 访问令牌（可选）',
+                    helperText: '对应服务端 SERVER_ACCESS_TOKEN；朋友分享将自动生成受限票据',
+                    suffixIcon: IconButton(
+                      onPressed: () => setState(() => _obscureToken = !_obscureToken),
+                      icon: Icon(_obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: const Text('STUN / TURN 高级设置'),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _probing ? null : _testConnection,
+                      icon: _probing
+                          ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.wifi_tethering, size: 18),
+                      label: Text(_probing ? '正在测试连接...' : '测试连接'),
+                    ),
+                    if (_probeResult != null)
+                      RmsendStatusPill(
+                        label: _probeResult!.message,
+                        color: _probeResult!.ok ? Colors.green : colorScheme.error,
+                        icon: _probeResult!.ok ? Icons.check_circle_outline : Icons.error_outline,
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          RmsendSectionCard(
+            padding: EdgeInsets.zero,
+            child: Theme(
+              data: theme.copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                childrenPadding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+                title: Text('STUN / TURN 高级设置', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+                subtitle: Text('可选，用于严格 NAT 穿透与免费/自建中继兜底', style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant)),
                 children: [
-                  const SizedBox(height: 4),
-                  TextField(controller: _stunController, decoration: _dec('STUN 服务器（逗号分隔）')),
-                  const SizedBox(height: 10),
+                  TextField(controller: _stunController, decoration: rmsendFieldDecoration(context, 'STUN 服务器（逗号分隔）')),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: _turnUrlController,
-                    decoration: _dec(
+                    decoration: rmsendFieldDecoration(
+                      context,
                       'TURN 地址（可选）',
                       hintText: 'free.expressturn.com:3478 或 turn:host:3478',
                       helperText: '支持直接粘贴裸地址（自动补全 turn:）或逗号分隔多条',
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  TextField(controller: _turnUserController, decoration: _dec('TURN 用户名（可选）')),
-                  const SizedBox(height: 10),
-                  TextField(controller: _turnCredController, decoration: _dec('TURN 密码（可选）')),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 12),
+                  TextField(controller: _turnUserController, decoration: rmsendFieldDecoration(context, 'TURN 用户名（可选）')),
+                  const SizedBox(height: 12),
+                  TextField(controller: _turnCredController, decoration: rmsendFieldDecoration(context, 'TURN 密码（可选）')),
                 ],
               ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _probing ? null : _testConnection,
-                icon: _probing
-                    ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.wifi_tethering, size: 18),
-                label: Text(_probing ? '正在测试连接...' : '测试连接'),
-              ),
-              if (_probeResult != null) ...[
-                const SizedBox(height: 8),
-                RmsendStatusPill(
-                  label: _probeResult!.message,
-                  color: _probeResult!.ok ? Colors.green : colorScheme.error,
-                  icon: _probeResult!.ok ? Icons.check_circle_outline : Icons.error_outline,
-                ),
-              ],
-              if (_validationError != null) ...[
-                const SizedBox(height: 8),
-                Text(_validationError!, style: TextStyle(fontSize: 12, color: colorScheme.error)),
-              ],
-            ],
+            ),
           ),
-        ),
+          if (_validationError != null) ...[
+            const SizedBox(height: 10),
+            Text(_validationError!, style: TextStyle(fontSize: 12.5, color: colorScheme.error)),
+          ],
+        ],
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('取消')),
-        FilledButton(onPressed: _save, child: const Text('保存')),
-      ],
     );
   }
 }
@@ -571,6 +584,7 @@ class _ServerRawInputDialogState extends State<_ServerRawInputDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       title: const Text('导入服务器配置串'),
       content: SizedBox(
         width: 400,
@@ -659,6 +673,7 @@ class _DecryptServerPasswordDialogState extends State<_DecryptServerPasswordDial
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       title: const Text('输入安全密码复原服务器'),
       content: SizedBox(
         width: 360,
@@ -700,7 +715,7 @@ class _DecryptServerPasswordDialogState extends State<_DecryptServerPasswordDial
 /// Exports a [ServerProfile] as a password-encrypted `rmsend://server?e=...` backup
 /// (recommended) or optional plaintext `rmsend://server?d=...`.
 Future<void> showServerProfileExportDialog(BuildContext context, ServerProfile profile) {
-  return showDialog<void>(
+  return showRmsendResponsiveForm<void>(
     context: context,
     builder: (_) => _ServerProfileExportDialog(profile: profile),
   );
@@ -759,73 +774,9 @@ class _ServerProfileExportDialogState extends State<_ServerProfileExportDialog> 
   @override
   Widget build(BuildContext context) {
     final uri = _generatedUri;
-    return AlertDialog(
-      title: Text('导出服务器：${widget.profile.name}'),
-      content: SizedBox(
-        width: 360,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('使用安全密码加密备份（推荐）'),
-                subtitle: Text(_encrypt ? '生成 rmsend://server?e=...，复原时必须输对密码' : '生成明文 rmsend://server?d=...，请勿保存在公开聊天记录中'),
-                value: _encrypt,
-                onChanged: (v) => setState(() {
-                  _encrypt = v;
-                  _generatedUri = null;
-                  _error = null;
-                }),
-              ),
-              if (_encrypt) ...[
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _passwordController,
-                  obscureText: _obscure,
-                  decoration: InputDecoration(
-                    labelText: '备份安全密码',
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                    suffixIcon: IconButton(
-                      onPressed: () => setState(() => _obscure = !_obscure),
-                      icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                    ),
-                  ),
-                ),
-              ],
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(_error!, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error)),
-              ],
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.tonal(
-                  onPressed: _generate,
-                  child: Text(uri == null ? '生成配置串与二维码' : '重新生成'),
-                ),
-              ),
-              if (uri != null) ...[
-                const SizedBox(height: 12),
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
-                    child: SizedBox(width: 180, height: 180, child: PrettyQrView.data(data: uri)),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SelectableText(uri, maxLines: 2, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-              ],
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
-        if (uri != null)
-          FilledButton.icon(
+    final copyButton = uri == null
+        ? null
+        : FilledButton.icon(
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: uri));
               if (context.mounted) {
@@ -834,8 +785,84 @@ class _ServerProfileExportDialogState extends State<_ServerProfileExportDialog> 
             },
             icon: const Icon(Icons.copy, size: 18),
             label: const Text('复制配置串'),
-          ),
+          );
+
+    return RmsendResponsiveFormDialog(
+      title: '导出服务器：${widget.profile.name}',
+      maxWidth: 440,
+      mobileActions: [
+        if (copyButton != null) copyButton else OutlinedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
       ],
+      desktopActions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
+        ?copyButton,
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          RmsendSectionCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('使用安全密码加密备份（推荐）'),
+                  subtitle: Text(_encrypt ? '生成 rmsend://server?e=...，复原时必须输对密码' : '生成明文 rmsend://server?d=...，请勿保存在公开聊天记录中'),
+                  value: _encrypt,
+                  onChanged: (v) => setState(() {
+                    _encrypt = v;
+                    _generatedUri = null;
+                    _error = null;
+                  }),
+                ),
+                if (_encrypt) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _passwordController,
+                    obscureText: _obscure,
+                    decoration: rmsendFieldDecoration(
+                      context,
+                      '备份安全密码',
+                      suffixIcon: IconButton(
+                        onPressed: () => setState(() => _obscure = !_obscure),
+                        icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                      ),
+                    ),
+                  ),
+                ],
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_error!, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error)),
+                ],
+                const SizedBox(height: 12),
+                FilledButton.tonal(
+                  onPressed: _generate,
+                  child: Text(uri == null ? '生成配置串与二维码' : '重新生成'),
+                ),
+              ],
+            ),
+          ),
+          if (uri != null) ...[
+            const SizedBox(height: 12),
+            RmsendSectionCard(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+                    child: SizedBox(width: 200, height: 200, child: PrettyQrView.data(data: uri)),
+                  ),
+                  const SizedBox(height: 10),
+                  SelectableText(uri, maxLines: 3, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

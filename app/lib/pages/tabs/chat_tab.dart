@@ -224,8 +224,20 @@ class _ChatTabState extends State<ChatTab> with Refena {
     required ChannelMessagesState msgState,
     required List<Device> lanDevices,
     required List<Device> publicDevices,
+    required List<String> savedOrder,
   }) {
-    final rooms = <_ChatRoom>[];
+    final rooms = <_ChatRoom>[
+      _ChatRoom(
+        id: lanChatChannelId,
+        name: '局域网',
+        isLan: true,
+        channelConfig: null,
+        status: null,
+        onlinePeerCount: lanDevices.length,
+        unreadCount: msgState.chatUnreadCountForRoom(lanChatChannelId),
+        latestMessage: msgState.latestChatMessageForRoom(lanChatChannelId),
+      ),
+    ];
     for (final ch in channels) {
       final status = statuses[ch.id] ?? const ChannelConnectionStatus(phase: ChannelConnectionPhase.disconnected);
       final peerCount = publicDevices.where((d) => d.channels.whereType<SignalingChannel>().any((s) => s.channelConfigId == ch.id)).length;
@@ -242,19 +254,13 @@ class _ChatTabState extends State<ChatTab> with Refena {
         ),
       );
     }
-    rooms.add(
-      _ChatRoom(
-        id: lanChatChannelId,
-        name: '局域网',
-        isLan: true,
-        channelConfig: null,
-        status: null,
-        onlinePeerCount: lanDevices.length,
-        unreadCount: msgState.chatUnreadCountForRoom(lanChatChannelId),
-        latestMessage: msgState.latestChatMessageForRoom(lanChatChannelId),
-      ),
+    return sortChatRooms<_ChatRoom>(
+      rooms: rooms,
+      idOf: (r) => r.id,
+      isLanOf: (r) => r.isLan,
+      isPersonalOf: (r) => r.isPersonal,
+      savedOrder: savedOrder,
     );
-    return rooms;
   }
 
   List<_ChatRoom> _readCurrentRooms() {
@@ -265,6 +271,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
       msgState: ref.read(channelMessagesProvider),
       lanDevices: nearbyState.lanDevices,
       publicDevices: nearbyState.publicDevices,
+      savedOrder: ref.read(chatRoomOrderProvider),
     );
   }
 
@@ -273,11 +280,51 @@ class _ChatTabState extends State<ChatTab> with Refena {
     if (byId != null) {
       return byId;
     }
-    final firstConnected = rooms.firstWhereOrNull((r) => !r.isLan && r.isConnected);
-    if (firstConnected != null) {
-      return firstConnected;
-    }
     return rooms.first;
+  }
+
+  Future<void> _showRoomReorderSheet(List<_ChatRoom> currentRooms) async {
+    final isCompact = MediaQuery.sizeOf(context).width < 600;
+    final notifier = ref.notifier(chatRoomOrderProvider);
+
+    Widget buildSheetContent(BuildContext sheetContext) {
+      return _ChatRoomReorderContent(
+        initialRooms: currentRooms,
+        onSaveOrder: (ids) => notifier.setOrder(ids),
+        onResetOrder: () => notifier.resetOrder(),
+        onClose: () => Navigator.of(sheetContext).pop(),
+      );
+    }
+
+    if (isCompact) {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.78,
+            ),
+            child: buildSheetContent(sheetContext),
+          ),
+        ),
+      );
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440, maxHeight: 580),
+          child: buildSheetContent(dialogContext),
+        ),
+      ),
+    );
   }
 
   List<_PeerTarget> _buildTargetsForRoom(_ChatRoom room, NearbyDevicesState nearbyState) {
@@ -539,6 +586,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
     final msgState = ref.watch(channelMessagesProvider);
     final nearbyState = ref.watch(nearbyDevicesProvider);
     final selection = ref.watch(chatSelectionProvider);
+    final savedOrder = ref.watch(chatRoomOrderProvider);
     final isChatTabActive = ref.watch(homePageControllerProvider.select((s) => s.currentTab == HomeTab.chat));
 
     final rooms = _buildRooms(
@@ -547,6 +595,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
       msgState: msgState,
       lanDevices: nearbyState.lanDevices,
       publicDevices: nearbyState.publicDevices,
+      savedOrder: savedOrder,
     );
     final activeRoom = _resolveActiveRoom(rooms, selection);
     final targets = _buildTargetsForRoom(activeRoom, nearbyState);
@@ -622,6 +671,11 @@ class _ChatTabState extends State<ChatTab> with Refena {
                   child: Text('聊天频道', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
                 ),
                 IconButton(
+                  tooltip: '调整频道顺序',
+                  icon: const Icon(Icons.swap_vert_rounded, size: 20),
+                  onPressed: () => unawaited(_showRoomReorderSheet(rooms)),
+                ),
+                IconButton(
                   tooltip: '管理频道',
                   icon: const Icon(Icons.settings_outlined, size: 20),
                   onPressed: () => ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.channels)),
@@ -685,7 +739,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
                       preview,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
                     ),
                     onTap: () => ref.notifier(chatSelectionProvider).selectRoom(room.id),
                   ),
@@ -702,41 +756,55 @@ class _ChatTabState extends State<ChatTab> with Refena {
     final colorScheme = Theme.of(context).colorScheme;
     return SizedBox(
       height: 54,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        itemCount: rooms.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final room = rooms[index];
-          final selected = room.id == activeRoomId;
-          final (icon, dotColor) = _roomVisuals(room, colorScheme);
-          return ChoiceChip(
-            showCheckmark: false,
-            selected: selected,
-            avatar: Badge.count(
-              count: room.unreadCount,
-              isLabelVisible: room.unreadCount > 0,
-              child: Icon(icon, size: 16, color: dotColor),
+      child: Row(
+        children: [
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+              itemCount: rooms.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final room = rooms[index];
+                final selected = room.id == activeRoomId;
+                final (icon, dotColor) = _roomVisuals(room, colorScheme);
+                return ChoiceChip(
+                  showCheckmark: false,
+                  selected: selected,
+                  avatar: Badge.count(
+                    count: room.unreadCount,
+                    isLabelVisible: room.unreadCount > 0,
+                    child: Icon(icon, size: 16, color: dotColor),
+                  ),
+                  label: Text(room.name),
+                  onSelected: (_) => ref.notifier(chatSelectionProvider).selectRoom(room.id),
+                );
+              },
             ),
-            label: Text(room.name),
-            onSelected: (_) => ref.notifier(chatSelectionProvider).selectRoom(room.id),
-          );
-        },
+          ),
+          const VerticalDivider(width: 1, indent: 12, endIndent: 12),
+          IconButton(
+            tooltip: '调整频道顺序',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.swap_vert_rounded, size: 20),
+            onPressed: () => unawaited(_showRoomReorderSheet(rooms)),
+          ),
+          const SizedBox(width: 4),
+        ],
       ),
     );
   }
 
   (IconData, Color) _roomVisuals(_ChatRoom room, ColorScheme colorScheme) {
     if (room.isLan) {
-      return (Icons.wifi, room.onlinePeerCount > 0 ? Colors.blue : Colors.grey);
+      return (Icons.wifi, room.onlinePeerCount > 0 ? Colors.blue : colorScheme.onSurfaceVariant);
     }
     final icon = room.isPersonal ? Icons.shield_outlined : Icons.group_outlined;
     final color = switch (room.status?.phase) {
       ChannelConnectionPhase.connected => Colors.green,
       ChannelConnectionPhase.connecting => Colors.orange,
       ChannelConnectionPhase.authFailed || ChannelConnectionPhase.error => Colors.redAccent,
-      _ => Colors.grey,
+      _ => colorScheme.onSurfaceVariant,
     };
     return (icon, color);
   }
@@ -789,7 +857,9 @@ class _ChatTabState extends State<ChatTab> with Refena {
                           room.status?.phase == ChannelConnectionPhase.connecting ? '正在重新连接...' : (room.status?.errorMessage ?? '当前频道未连接，消息将暂无法发送'),
                           style: TextStyle(
                             fontSize: 12,
-                            color: room.status?.phase == ChannelConnectionPhase.connecting ? Colors.grey : Theme.of(context).colorScheme.error,
+                            color: room.status?.phase == ChannelConnectionPhase.connecting
+                                ? Theme.of(context).colorScheme.onSurfaceVariant
+                                : Theme.of(context).colorScheme.error,
                           ),
                         ),
                       ),
@@ -808,7 +878,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
                       onTap: _openClipboardSettings,
                       child: RmsendStatusPill(
                         label: active ? '剪贴板同步 · 已开' : '剪贴板同步',
-                        color: active ? Colors.teal : Colors.grey,
+                        color: active ? Colors.teal : Theme.of(context).colorScheme.onSurfaceVariant,
                         icon: Icons.content_paste_go_outlined,
                       ),
                     ),
@@ -831,10 +901,10 @@ class _ChatTabState extends State<ChatTab> with Refena {
           child: targets.isEmpty
               ? Row(
                   children: [
-                    const Icon(Icons.info_outline, size: 16, color: Colors.grey),
+                    Icon(Icons.info_outline, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
                     const SizedBox(width: 6),
-                    const Expanded(
-                      child: Text('未发现局域网设备', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    Expanded(
+                      child: Text('未发现局域网设备', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
                     ),
                     TextButton.icon(
                       onPressed: () => unawaited(context.global.dispatchAsync(StartSmartScan())),
@@ -847,7 +917,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
-                      const Text('发给：', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                      Text('发给：', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
                       const SizedBox(width: 4),
                       ...targets.map((target) {
                         final selected = target.key == activeTarget?.key;
@@ -881,7 +951,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
                         Icon(
                           room.isLan ? Icons.wifi : Icons.chat_bubble_outline,
                           size: 46,
-                          color: Colors.grey.withValues(alpha: 0.6),
+                          color: Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
                         ),
                         const SizedBox(height: 12),
                         Text(
@@ -896,7 +966,7 @@ class _ChatTabState extends State<ChatTab> with Refena {
                               ? '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n点击右上角「剪贴板同步」可配置切回自动同步、定时监听或手动推送，\n剪贴板同步静默生效，不会在聊天框重复显示。'
                               : '纯文本端到端加密转发，秒到免确认并支持短时离线暂存；\n也可点击左下角回形针直接发送文件。',
                           textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
+                          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant, height: 1.5),
                         ),
                       ],
                     ),
@@ -1052,7 +1122,7 @@ class _MessageBubble extends StatelessWidget {
                     ),
                   Text(
                     timeText,
-                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                    style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
                   ),
                 ],
               ),
@@ -1128,6 +1198,173 @@ class _MessageBubble extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ChatRoomReorderContent extends StatefulWidget {
+  final List<_ChatRoom> initialRooms;
+  final Future<void> Function(List<String> ids) onSaveOrder;
+  final Future<void> Function() onResetOrder;
+  final VoidCallback onClose;
+
+  const _ChatRoomReorderContent({
+    required this.initialRooms,
+    required this.onSaveOrder,
+    required this.onResetOrder,
+    required this.onClose,
+  });
+
+  @override
+  State<_ChatRoomReorderContent> createState() => _ChatRoomReorderContentState();
+}
+
+class _ChatRoomReorderContentState extends State<_ChatRoomReorderContent> {
+  late List<_ChatRoom> _rooms;
+
+  @override
+  void initState() {
+    super.initState();
+    _rooms = [...widget.initialRooms];
+  }
+
+  void _commitOrder() {
+    unawaited(widget.onSaveOrder(_rooms.map((r) => r.id).toList()));
+  }
+
+  void _moveItem(int oldIndex, int newIndex) {
+    if (oldIndex == newIndex || newIndex < 0 || newIndex >= _rooms.length) {
+      return;
+    }
+    setState(() {
+      final item = _rooms.removeAt(oldIndex);
+      _rooms.insert(newIndex, item);
+    });
+    _commitOrder();
+  }
+
+  void _resetToDefault() {
+    setState(() {
+      _rooms = sortChatRooms<_ChatRoom>(
+        rooms: _rooms,
+        idOf: (r) => r.id,
+        isLanOf: (r) => r.isLan,
+        isPersonalOf: (r) => r.isPersonal,
+        savedOrder: const [],
+      );
+    });
+    unawaited(widget.onResetOrder());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '调整聊天频道顺序',
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              TextButton(
+                onPressed: _resetToDefault,
+                child: const Text('恢复默认'),
+              ),
+              IconButton(
+                tooltip: '完成',
+                icon: const Icon(Icons.close),
+                onPressed: widget.onClose,
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: Text(
+            '拖动右侧手柄或点击上下箭头调整顺序，默认局域网与私人频道排在最前。',
+            style: TextStyle(fontSize: 12.5, color: colorScheme.onSurfaceVariant, height: 1.4),
+          ),
+        ),
+        Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
+        Flexible(
+          child: ReorderableListView.builder(
+            shrinkWrap: true,
+            buildDefaultDragHandles: false,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+            itemCount: _rooms.length,
+            onReorder: (oldIndex, newIndex) {
+              if (newIndex > oldIndex) {
+                newIndex -= 1;
+              }
+              _moveItem(oldIndex, newIndex);
+            },
+            itemBuilder: (context, index) {
+              final room = _rooms[index];
+              final (icon, badgeColor, badgeText) = room.isLan
+                  ? (Icons.wifi, Colors.blue, '局域网')
+                  : room.isPersonal
+                  ? (Icons.shield_outlined, Colors.teal, '私人')
+                  : (Icons.group_outlined, Colors.orange, '共享');
+              return Padding(
+                key: ValueKey(room.id),
+                padding: const EdgeInsets.only(bottom: 6),
+                child: RmsendSectionCard(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                  child: Row(
+                    children: [
+                      Icon(icon, size: 19, color: badgeColor),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              room.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+                            ),
+                            const SizedBox(height: 2),
+                            RmsendStatusPill(label: badgeText, color: badgeColor),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '上移',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: index == 0 ? null : () => _moveItem(index, index - 1),
+                        icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                      ),
+                      IconButton(
+                        tooltip: '下移',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: index == _rooms.length - 1 ? null : () => _moveItem(index, index + 1),
+                        icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                      ),
+                      ReorderableDragStartListener(
+                        index: index,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                          child: Icon(Icons.drag_handle_rounded, size: 22, color: colorScheme.onSurfaceVariant),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

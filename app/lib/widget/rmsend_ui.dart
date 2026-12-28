@@ -290,3 +290,191 @@ class RmsendCodeBlock extends StatelessWidget {
     );
   }
 }
+
+/// Shared Material 3 form field decoration with spacious touch targets for mobile & desktop.
+InputDecoration rmsendFieldDecoration(
+  BuildContext context,
+  String label, {
+  String? hintText,
+  String? helperText,
+  Widget? suffixIcon,
+}) {
+  final colorScheme = Theme.of(context).colorScheme;
+  final radius = BorderRadius.circular(12);
+  return InputDecoration(
+    labelText: label,
+    hintText: hintText,
+    helperText: helperText,
+    helperMaxLines: 2,
+    suffixIcon: suffixIcon,
+    isDense: false,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+    border: OutlineInputBorder(borderRadius: radius),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(color: colorScheme.outlineVariant),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+    ),
+  );
+}
+
+/// Displays a [RmsendResponsiveFormDialog] (fullscreen on narrow mobile `< 600px`,
+/// centered constrained dialog on tablet/desktop `>= 600px`).
+Future<T?> showRmsendResponsiveForm<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) {
+  final isCompact = MediaQuery.sizeOf(context).width < 600;
+  return showDialog<T>(
+    context: context,
+    useSafeArea: !isCompact,
+    barrierDismissible: barrierDismissible,
+    builder: builder,
+  );
+}
+
+/// Responsive modal form shell that eliminates cramped AlertDialogs on phones:
+/// - `< 600px`: `Dialog.fullscreen` with AppBar, scrollable body, and sticky bottom action bar.
+/// - `>= 600px`: centered rounded `Dialog` constrained to [maxWidth] with header & footer dividers.
+class RmsendResponsiveFormDialog extends StatelessWidget {
+  final String title;
+  final Widget child;
+  final List<Widget> mobileActions;
+  final List<Widget> desktopActions;
+  final double maxWidth;
+  final VoidCallback? onClose;
+
+  const RmsendResponsiveFormDialog({
+    required this.title,
+    required this.child,
+    required this.mobileActions,
+    required this.desktopActions,
+    this.maxWidth = 500,
+    this.onClose,
+    super.key,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isCompact = MediaQuery.sizeOf(context).width < 600;
+    final closeAction = onClose ?? () => Navigator.of(context).pop();
+    final dividerColor = colorScheme.outlineVariant.withValues(alpha: 0.55);
+
+    if (isCompact) {
+      return Dialog.fullscreen(
+        child: Scaffold(
+          appBar: AppBar(
+            leading: IconButton(
+              tooltip: '关闭',
+              icon: const Icon(Icons.close),
+              onPressed: closeAction,
+            ),
+            title: Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(1),
+              child: Divider(height: 1, color: dividerColor),
+            ),
+          ),
+          body: SafeArea(
+            top: false,
+            bottom: false,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              child: child,
+            ),
+          ),
+          bottomNavigationBar: mobileActions.isEmpty
+              ? null
+              : Material(
+                  color: theme.scaffoldBackgroundColor,
+                  child: SafeArea(
+                    top: false,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Divider(height: 1, color: dividerColor),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                          child: Row(
+                            children: [
+                              for (var i = 0; i < mobileActions.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 10),
+                                Expanded(child: mobileActions[i]),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
+      );
+    }
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 740),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: theme.textTheme.titleLarge?.copyWith(fontSize: 19, fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    icon: const Icon(Icons.close),
+                    onPressed: closeAction,
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: dividerColor),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                child: child,
+              ),
+            ),
+            if (desktopActions.isNotEmpty) ...[
+              Divider(height: 1, color: dividerColor),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: desktopActions,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

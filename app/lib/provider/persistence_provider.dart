@@ -108,6 +108,7 @@ const _createChecksums = 'ls_create_checksums';
 const _verifyChecksums = 'ls_verify_checksums';
 const _advancedSettingsKey = 'ls_advanced_settings';
 const _whatsNewKey = 'ls_whats_new';
+const _chatRoomOrderKey = 'ls_chat_room_order';
 
 final persistenceProvider = Provider<PersistenceService>((ref) {
   throw Exception('persistenceProvider not initialized');
@@ -772,6 +773,18 @@ class PersistenceService {
 
   Future<void> setWhatsNew(String version) async {
     await _prefs.setString(_whatsNewKey, version);
+  }
+
+  List<String> getChatRoomOrder() {
+    return _prefs.getStringList(_chatRoomOrderKey) ?? const [];
+  }
+
+  Future<void> setChatRoomOrder(List<String> order) async {
+    if (order.isEmpty) {
+      await _prefs.remove(_chatRoomOrderKey);
+    } else {
+      await _prefs.setStringList(_chatRoomOrderKey, order);
+    }
   }
 
   Future<void> clear() async {

@@ -73,6 +73,74 @@ class ChatSelectionNotifier extends Notifier<ChatRoomSelection> {
   }
 }
 
+final chatRoomOrderProvider = NotifierProvider<ChatRoomOrderNotifier, List<String>>((ref) {
+  return ChatRoomOrderNotifier(ref.read(persistenceProvider));
+});
+
+/// Persisted custom order for chat rooms. When empty, rooms use the default
+/// tier order: LAN first, then personal channels, then shared channels.
+class ChatRoomOrderNotifier extends Notifier<List<String>> {
+  final PersistenceService _persistence;
+
+  ChatRoomOrderNotifier(this._persistence);
+
+  @override
+  List<String> init() => _persistence.getChatRoomOrder();
+
+  Future<void> setOrder(List<String> roomIds) async {
+    final cleaned = List<String>.unmodifiable(roomIds);
+    state = cleaned;
+    await _persistence.setChatRoomOrder(cleaned);
+  }
+
+  Future<void> resetOrder() async {
+    state = const [];
+    await _persistence.setChatRoomOrder(const []);
+  }
+}
+
+/// Sorts chat rooms using [savedOrder] when provided, falling back to
+/// tier order: LAN (`0`) -> personal channels (`1`) -> shared channels (`2`).
+/// Rooms not listed in [savedOrder] are appended in default tier order, and
+/// stale IDs in [savedOrder] are ignored.
+List<T> sortChatRooms<T>({
+  required List<T> rooms,
+  required String Function(T) idOf,
+  required bool Function(T) isLanOf,
+  required bool Function(T) isPersonalOf,
+  required List<String> savedOrder,
+}) {
+  int tier(T room) => isLanOf(room) ? 0 : (isPersonalOf(room) ? 1 : 2);
+
+  List<T> sortByTier(List<T> list) {
+    final indexed = list.indexed.toList();
+    indexed.sort((a, b) {
+      final tierCmp = tier(a.$2).compareTo(tier(b.$2));
+      return tierCmp != 0 ? tierCmp : a.$1.compareTo(b.$1);
+    });
+    return indexed.map((e) => e.$2).toList();
+  }
+
+  if (savedOrder.isEmpty) {
+    return sortByTier(rooms);
+  }
+
+  final orderMap = <String, int>{
+    for (var i = 0; i < savedOrder.length; i++) savedOrder[i]: i,
+  };
+  final ordered = <T>[];
+  final remaining = <T>[];
+  for (final room in rooms) {
+    if (orderMap.containsKey(idOf(room))) {
+      ordered.add(room);
+    } else {
+      remaining.add(room);
+    }
+  }
+  ordered.sort((a, b) => orderMap[idOf(a)]!.compareTo(orderMap[idOf(b)]!));
+  return [...ordered, ...sortByTier(remaining)];
+}
+
 @MappableClass()
 class ChannelMessagesState with ChannelMessagesStateMappable {
   /// Newest-first list of relayed text messages and personal clipboard entries.
