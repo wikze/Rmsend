@@ -26,6 +26,7 @@ class ChannelConfig with ChannelConfigMappable {
   final String turnCredential;
   final String? serverProfileId;
   final String transport;
+  final int nameUpdatedAt;
 
   const ChannelConfig({
     required this.id,
@@ -42,6 +43,7 @@ class ChannelConfig with ChannelConfigMappable {
     this.turnCredential = '',
     this.serverProfileId,
     this.transport = 'ws',
+    this.nameUpdatedAt = 0,
   });
 
   static String normalizeStunUrl(String raw) {
@@ -117,6 +119,7 @@ class ChannelConfig with ChannelConfigMappable {
       'turnUsername': includeTurn ? turnUsername : '',
       'turnCredential': includeTurn ? turnCredential : '',
       if (transport != 'ws') 'transport': transport,
+      if (nameUpdatedAt > 0) 'nameUpdatedAt': nameUpdatedAt,
     };
     final encoded = base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
     return 'rmsend://channel?d=$encoded';
@@ -170,6 +173,7 @@ class ChannelConfig with ChannelConfigMappable {
         turnCredential: (map['turnCredential'] as String?) ?? '',
         serverProfileId: null,
         transport: transport,
+        nameUpdatedAt: (map['nameUpdatedAt'] as num?)?.toInt() ?? 0,
       );
     } catch (_) {
       return null;
@@ -198,6 +202,7 @@ class ChannelConfig with ChannelConfigMappable {
 
   /// A signature covering connection-relevant fields; when this changes,
   /// the signaling manager restarts the channel connection.
+  /// Channel display `name` is intentionally excluded so renames apply live.
   String get connectionSignature => jsonEncode([
     serverUrl.trim(),
     channelId.trim(),
@@ -205,7 +210,6 @@ class ChannelConfig with ChannelConfigMappable {
     serverToken,
     enabled,
     isPersonal,
-    name,
     stunServers,
     turnUrl.trim(),
     turnUsername,

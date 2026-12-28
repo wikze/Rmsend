@@ -173,6 +173,47 @@ class UnregisterChannelSignalingDevicesAction extends ReduxAction<NearbyDevicesS
   }
 }
 
+/// Updates the displayed [channelName] on all signaling devices belonging to [channelConfigId].
+class RenameChannelSignalingDevicesAction extends ReduxAction<NearbyDevicesService, NearbyDevicesState> {
+  final String channelConfigId;
+  final String channelName;
+
+  RenameChannelSignalingDevicesAction({
+    required this.channelConfigId,
+    required this.channelName,
+  });
+
+  @override
+  NearbyDevicesState reduce() {
+    var changed = false;
+    final next = <String, Set<Device>>{};
+    for (final entry in state.signalingDevices.entries) {
+      final updatedSet = <Device>{};
+      for (final device in entry.value) {
+        var deviceChanged = false;
+        final updatedChannels = device.channels.map((channel) {
+          if (channel is SignalingChannel && channel.channelConfigId == channelConfigId && channel.channelName != channelName) {
+            deviceChanged = true;
+            return channel.copyWith(channelName: channelName);
+          }
+          return channel;
+        }).toList();
+        if (deviceChanged) {
+          changed = true;
+          updatedSet.add(device.copyWith(channels: updatedChannels));
+        } else {
+          updatedSet.add(device);
+        }
+      }
+      next[entry.key] = updatedSet;
+    }
+    if (!changed) {
+      return state;
+    }
+    return state.copyWith(signalingDevices: next);
+  }
+}
+
 /// It does not really "scan".
 /// It just sends an announcement which will cause a response on every other LocalSend member of the network.
 class StartMulticastScan extends ReduxAction<NearbyDevicesService, NearbyDevicesState> {

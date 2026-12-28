@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dart_mappable/dart_mappable.dart';
 import 'package:flutter/foundation.dart';
@@ -440,6 +441,8 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
             );
 
       try {
+        ChannelConfig latestConfig() => ref.read(channelsProvider).firstWhereOrNull((c) => c.id == config.id) ?? config;
+
         await for (final message in stream) {
           if (!_isCurrentLoop(signalingService)) {
             break;
@@ -448,6 +451,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
           switch (message) {
             case WsServerMessage_Hello():
               peerIds.clear();
+              final currentConfig = latestConfig();
               for (final d in message.peers) {
                 if (d.token == ownFingerprint) {
                   continue;
@@ -456,7 +460,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                 ref
                     .redux(nearbyDevicesProvider)
                     .dispatch(
-                      RegisterSignalingDeviceAction(d.toDevice(config)),
+                      RegisterSignalingDeviceAction(d.toDevice(currentConfig)),
                     );
               }
               ref
@@ -470,7 +474,10 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                       ),
                     ),
                   );
-              if (config.isPersonal) {
+              if (peerIds.isNotEmpty && currentConfig.nameUpdatedAt > 0) {
+                unawaited(broadcastChannelRename(ref, currentConfig));
+              }
+              if (currentConfig.isPersonal) {
                 ref.read(clipboardSyncProvider).onPersonalChannelConnected();
               }
             case WsServerMessage_Join(peer: final peer):
@@ -478,11 +485,12 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
               if (peer.token == ownFingerprint) {
                 break;
               }
+              final currentConfig = latestConfig();
               peerIds.add(peer.id.uuid);
               ref
                   .redux(nearbyDevicesProvider)
                   .dispatch(
-                    RegisterSignalingDeviceAction(peer.toDevice(config)),
+                    RegisterSignalingDeviceAction(peer.toDevice(currentConfig)),
                   );
               ref
                   .redux(signalingProvider)
@@ -495,7 +503,10 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                       ),
                     ),
                   );
-              if (config.isPersonal) {
+              if (message is WsServerMessage_Join && currentConfig.nameUpdatedAt > 0) {
+                unawaited(broadcastChannelRename(ref, currentConfig, targetSignalingId: peer.id.uuid));
+              }
+              if (currentConfig.isPersonal) {
                 ref.read(clipboardSyncProvider).onPersonalChannelConnected();
               }
             case WsServerMessage_Left():
@@ -521,9 +532,10 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
               if (activeConn == null) {
                 break;
               }
+              final currentConfig = latestConfig();
               final provider = ReduxProvider<WebRTCReceiveService, WebRTCReceiveState>((ref) {
                 return WebRTCReceiveService(
-                  channelConfig: config,
+                  channelConfig: currentConfig,
                   connection: activeConn,
                   offer: message.field0,
                   settings: ref.read(settingsProvider),
@@ -534,7 +546,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
               });
               // ignore: unawaited_futures
               ref.redux(provider).dispatchAsync(AcceptOfferAction()).catchError((Object e, StackTrace st) {
-                _logger.warning('WebRTC offer handling failed on channel ${config.name}', e, st);
+                _logger.warning('WebRTC offer handling failed on channel ${currentConfig.name}', e, st);
                 try {
                   ref.dispose(provider);
                 } catch (_) {}
@@ -547,7 +559,7 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
                 );
               });
             case WsServerMessage_RelayText(field0: final relayed):
-              await _handleIncomingRelayText(ref, config, relayed, ownFingerprint);
+              await _handleIncomingRelayText(ref, latestConfig(), relayed, ownFingerprint);
             case WsServerMessage_Answer():
               break;
             case WsServerMessage_Error(code: final code):
@@ -697,6 +709,38 @@ class _RemoveConnectionAction extends ReduxAction<SignalingService, SignalingSta
         if (entry.key != channelConfigId) entry.key: entry.value,
     },
   );
+}
+
+/// Broadcasts (or unicasts when [targetSignalingId] is set) the latest display name
+/// of [config] to connected peers on the signaling channel.
+Future<void> broadcastChannelRename(
+  Ref ref,
+  ChannelConfig config, {
+  String? targetSignalingId,
+}) async {
+  if (config.nameUpdatedAt <= 0 || config.name.trim().isEmpty) {
+    return;
+  }
+  final signalingState = ref.read(signalingProvider);
+  final connection = signalingState.connections[config.id];
+  if (connection == null) {
+    return;
+  }
+  final e2eKey = signalingState.channelE2eKeys[config.id];
+  try {
+    await ref
+        .read(fileFallbackProvider)
+        .sendChannelRename(
+          connection: connection,
+          config: config,
+          e2eKey: e2eKey,
+          newName: config.name,
+          updatedAtMs: config.nameUpdatedAt,
+          targetSignalingId: targetSignalingId,
+        );
+  } catch (e) {
+    _logger.warning('Failed to sync channel rename for ${config.name}', e);
+  }
 }
 
 Future<void> _handleIncomingRelayText(

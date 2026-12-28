@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart' as dart_crypto;
 import 'package:flutter/material.dart';
 import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/provider/channels_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
@@ -68,7 +70,7 @@ class FileFallbackService {
     required LsSignalingConnection connection,
     required ChannelConfig config,
     required List<int>? e2eKey,
-    required String targetSignalingId,
+    String? targetSignalingId,
     required Map<String, dynamic> body,
   }) async {
     final jsonText = jsonEncode(body);
@@ -93,7 +95,7 @@ class FileFallbackService {
     await connection.sendRelayText(
       message: WsClientRelayTextMessage(
         messageId: UuidValue.fromString(_uuid.v4()),
-        target: UuidValue.fromString(targetSignalingId),
+        target: targetSignalingId != null ? UuidValue.fromString(targetSignalingId) : null,
         targetToken: null,
         kind: ChannelMessageKind.fileFallback,
         encrypted: encrypted,
@@ -102,6 +104,34 @@ class FileFallbackService {
         createdAt: BigInt.from(DateTime.now().millisecondsSinceEpoch),
         storeOffline: false,
       ),
+    );
+  }
+
+  /// Sends an E2E-encrypted channel rename control frame over the signaling channel.
+  /// Unicast when [targetSignalingId] is supplied; otherwise broadcast to the room.
+  Future<void> sendChannelRename({
+    required LsSignalingConnection connection,
+    required ChannelConfig config,
+    required List<int>? e2eKey,
+    required String newName,
+    required int updatedAtMs,
+    String? targetSignalingId,
+  }) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty || trimmed.length > 64 || updatedAtMs <= 0) {
+      return;
+    }
+    await _sendFrame(
+      connection: connection,
+      config: config,
+      e2eKey: e2eKey,
+      targetSignalingId: targetSignalingId,
+      body: {
+        't': 'channel_rename',
+        'tid': _uuid.v4(),
+        'name': trimmed,
+        'ts': updatedAtMs,
+      },
     );
   }
 
@@ -244,6 +274,26 @@ class FileFallbackService {
     if (type == null || tid == null || tid.isEmpty) return;
 
     switch (type) {
+      case 'channel_rename':
+        final rawName = (map['name'] as String?)?.trim() ?? '';
+        final ts = (map['ts'] as num?)?.toInt() ?? 0;
+        if (rawName.isEmpty || rawName.length > 64 || ts <= 0) {
+          return;
+        }
+        final latest = _ref.read(channelsProvider).firstWhereOrNull((c) => c.id == config.id);
+        if (latest != null && ts > latest.nameUpdatedAt) {
+          unawaited(
+            _ref
+                .redux(channelsProvider)
+                .dispatchAsync(
+                  ApplyRemoteChannelRenameAction(
+                    channelConfigId: latest.id,
+                    name: rawName,
+                    updatedAt: ts,
+                  ),
+                ),
+          );
+        }
       case 'ack':
         final completer = _pendingAcks[tid];
         if (completer != null && !completer.isCompleted) {

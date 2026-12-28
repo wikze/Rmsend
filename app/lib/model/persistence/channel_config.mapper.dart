@@ -105,6 +105,13 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
     opt: true,
     def: 'ws',
   );
+  static int _$nameUpdatedAt(ChannelConfig v) => v.nameUpdatedAt;
+  static const Field<ChannelConfig, int> _f$nameUpdatedAt = Field(
+    'nameUpdatedAt',
+    _$nameUpdatedAt,
+    opt: true,
+    def: 0,
+  );
 
   @override
   final MappableFields<ChannelConfig> fields = const {
@@ -122,6 +129,7 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
     #turnCredential: _f$turnCredential,
     #serverProfileId: _f$serverProfileId,
     #transport: _f$transport,
+    #nameUpdatedAt: _f$nameUpdatedAt,
   };
 
   static ChannelConfig _instantiate(DecodingData data) {
@@ -140,6 +148,7 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
       turnCredential: data.dec(_f$turnCredential),
       serverProfileId: data.dec(_f$serverProfileId),
       transport: data.dec(_f$transport),
+      nameUpdatedAt: data.dec(_f$nameUpdatedAt),
     );
   }
 
@@ -221,6 +230,7 @@ abstract class ChannelConfigCopyWith<$R, $In extends ChannelConfig, $Out>
     String? turnCredential,
     String? serverProfileId,
     String? transport,
+    int? nameUpdatedAt,
   });
   ChannelConfigCopyWith<$R2, $In, $Out2> $chain<$R2, $Out2>(Then<$Out2, $R2> t);
 }
@@ -256,6 +266,7 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
     String? turnCredential,
     Object? serverProfileId = $none,
     String? transport,
+    int? nameUpdatedAt,
   }) => $apply(
     FieldCopyWithData({
       if (id != null) #id: id,
@@ -272,6 +283,7 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
       if (turnCredential != null) #turnCredential: turnCredential,
       if (serverProfileId != $none) #serverProfileId: serverProfileId,
       if (transport != null) #transport: transport,
+      if (nameUpdatedAt != null) #nameUpdatedAt: nameUpdatedAt,
     }),
   );
   @override
@@ -290,6 +302,7 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
     turnCredential: data.get(#turnCredential, or: $value.turnCredential),
     serverProfileId: data.get(#serverProfileId, or: $value.serverProfileId),
     transport: data.get(#transport, or: $value.transport),
+    nameUpdatedAt: data.get(#nameUpdatedAt, or: $value.nameUpdatedAt),
   );
 
   @override
