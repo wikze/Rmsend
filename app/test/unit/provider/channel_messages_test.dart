@@ -410,6 +410,117 @@ void main() {
     expect(container.read(nearbyDevicesProvider).signalingDevices, isEmpty);
   });
 
+  test('RegisterSignalingDeviceAction replaces stale signalingId on same channel while keeping other channels', () {
+    final container = RefenaContainer(
+      overrides: [
+        nearbyDevicesProvider.overrideWithNotifier(
+          (ref) => NearbyDevicesService(
+            isolateController: _FakeIsolateController(),
+            favoriteService: _FakeFavoritesService(),
+            discoveryLogs: _FakeDiscoveryLogger(),
+          ),
+        ),
+      ],
+    );
+    const ch1 = SignalingChannel(
+      signalingServer: 'wss://example.com/v1/ws',
+      channelConfigId: 'ch-1',
+      channelName: 'Room 1',
+      isPersonal: false,
+    );
+    const ch2 = SignalingChannel(
+      signalingServer: 'wss://example.com/v1/ws',
+      channelConfigId: 'ch-2',
+      channelName: 'Room 2',
+      isPersonal: false,
+    );
+
+    final oldCh1 = _device(
+      fingerprint: 'FP-PEER',
+      alias: 'Remote PC',
+      signalingId: 'sig-ch1-old',
+      channels: [ch1],
+    );
+    final peerCh2 = _device(
+      fingerprint: 'FP-PEER',
+      alias: 'Remote PC',
+      signalingId: 'sig-ch2-live',
+      channels: [ch2],
+    );
+    final newCh1 = _device(
+      fingerprint: 'FP-PEER',
+      alias: 'Remote PC',
+      signalingId: 'sig-ch1-new',
+      channels: [ch1],
+    );
+
+    final notifier = container.redux(nearbyDevicesProvider);
+    notifier.dispatch(RegisterSignalingDeviceAction(oldCh1));
+    notifier.dispatch(RegisterSignalingDeviceAction(peerCh2));
+    notifier.dispatch(RegisterSignalingDeviceAction(newCh1));
+
+    final state = container.read(nearbyDevicesProvider);
+    expect(state.signalingIdForChannel('FP-PEER', 'ch-1'), 'sig-ch1-new');
+    expect(state.signalingIdForChannel('FP-PEER', 'ch-2'), 'sig-ch2-live');
+    expect(state.signalingDevices['FP-PEER']!.map((d) => d.signalingId).toSet(), {'sig-ch1-new', 'sig-ch2-live'});
+  });
+
+  test('NearbyDevicesState.publicDevicesForChannel returns channel-specific signalingId and preserves LAN merge', () {
+    final dualLan = _device(
+      fingerprint: 'FP-DUAL',
+      alias: 'Remote Phone',
+      ip: '192.168.1.33',
+      channels: const [HttpChannel(host: '192.168.1.33', port: 53317, https: true)],
+    );
+    const ch1 = SignalingChannel(
+      signalingServer: 'wss://example.com/v1/ws',
+      channelConfigId: 'ch-1',
+      channelName: 'Room 1',
+      isPersonal: true,
+    );
+    const ch2 = SignalingChannel(
+      signalingServer: 'wss://example.com/v1/ws',
+      channelConfigId: 'ch-2',
+      channelName: 'Room 2',
+      isPersonal: false,
+    );
+    final peerCh1 = _device(
+      fingerprint: 'FP-DUAL',
+      alias: 'Remote Phone',
+      signalingId: 'sig-ch1',
+      channels: [ch1],
+    );
+    final peerCh2 = _device(
+      fingerprint: 'FP-DUAL',
+      alias: 'Remote Phone',
+      signalingId: 'sig-ch2',
+      channels: [ch2],
+    );
+
+    final state = NearbyDevicesState(
+      runningFavoriteScan: false,
+      runningIps: const {},
+      devices: {'FP-DUAL': dualLan},
+      signalingDevices: {
+        'FP-DUAL': {peerCh1, peerCh2},
+      },
+    );
+
+    final ch1Devices = state.publicDevicesForChannel('ch-1');
+    final ch2Devices = state.publicDevicesForChannel('ch-2');
+
+    expect(ch1Devices.single.signalingId, 'sig-ch1');
+    expect(ch1Devices.single.ip, '192.168.1.33');
+    expect(ch1Devices.single.channels.first, ch1);
+
+    expect(ch2Devices.single.signalingId, 'sig-ch2');
+    expect(ch2Devices.single.ip, '192.168.1.33');
+    expect(ch2Devices.single.channels.first, ch2);
+
+    expect(state.publicDevicesForChannel('ch-missing'), isEmpty);
+    expect(state.signalingIdForChannel('FP-DUAL', 'ch-missing'), isNull);
+  });
+
   group('WebRTC transfer stats formatters', () {
     test('formats ETA across seconds, minutes, and hours', () {
       expect(formatWebRtcEta(12), '剩余 12 秒');

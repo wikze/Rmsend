@@ -65,13 +65,19 @@ Future<bool> requestLocalNetworkPermissionAndroid() async {
   }
 }
 
-Future<void> openContentUri({
+/// Opens a content URI (or a directory path on platforms that support it).
+///
+/// Returns whether the native side reports that the URI was opened. The
+/// result is nullable for compatibility with older native implementations
+/// that returned `null` on success.
+Future<bool> openContentUri({
   required String uri,
 }) async {
   _logger.info('Opening content URI: $uri');
-  await _methodChannel.invokeMethod('openContentUri', {
+  final opened = await _methodChannel.invokeMethod<bool>('openContentUri', {
     'uri': uri,
   });
+  return opened ?? true;
 }
 
 /// Tells MainActivity that the Dart side is now subscribed to the share_handler media stream,
@@ -160,8 +166,61 @@ Future<bool> showMessageNotificationAndroid({
   }
 }
 
+/// Shows or updates an Android live notification (Android 16 Live Updates / HyperOS Super Island).
+///
+/// [phase] must be one of `'waiting'`, `'progress'`, `'finished'`, `'error'`.
+Future<bool> showTransferLiveNotificationAndroid({
+  required int notificationId,
+  required String sessionId,
+  required String phase,
+  required String title,
+  required String body,
+  String? shortText,
+  int? progress,
+  bool showActions = false,
+}) async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('showTransferLiveNotification', {
+          'notificationId': notificationId,
+          'sessionId': sessionId,
+          'phase': phase,
+          'title': title,
+          'body': body,
+          'shortText': shortText,
+          'progress': progress,
+          'showActions': showActions,
+        }) ??
+        false;
+  } catch (e) {
+    _logger.warning('Could not show transfer live notification', e);
+    return false;
+  }
+}
+
+/// Cancels an Android transfer live notification by [notificationId].
+Future<bool> cancelTransferLiveNotificationAndroid({
+  required int notificationId,
+}) async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('cancelTransferLiveNotification', {
+          'notificationId': notificationId,
+        }) ??
+        false;
+  } catch (e) {
+    _logger.warning('Could not cancel transfer live notification', e);
+    return false;
+  }
+}
+
 Future<void> Function(String text)? _quickPushClipboardHandler;
 Future<void> Function(String text)? _backgroundClipboardHandler;
+Future<void> Function(String sessionId, String action)? _incomingTransferActionHandler;
 bool _methodCallHandlerAttached = false;
 
 void _ensureMethodCallHandler() {
@@ -170,6 +229,15 @@ void _ensureMethodCallHandler() {
   }
   _methodCallHandlerAttached = true;
   _methodChannel.setMethodCallHandler((call) async {
+    if (call.method == 'onIncomingTransferAction') {
+      final args = call.arguments as Map?;
+      final sessionId = args?['sessionId'] as String?;
+      final action = args?['action'] as String?;
+      if (sessionId != null && action != null) {
+        await _incomingTransferActionHandler?.call(sessionId, action);
+      }
+      return;
+    }
     final text = call.arguments as String?;
     if (text == null) {
       return;
@@ -180,6 +248,16 @@ void _ensureMethodCallHandler() {
       await _backgroundClipboardHandler?.call(text);
     }
   });
+}
+
+/// Registers a callback invoked when the user taps Accept or Decline on an
+/// incoming transfer live notification.
+void setIncomingTransferActionHandler(Future<void> Function(String sessionId, String action)? handler) {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return;
+  }
+  _incomingTransferActionHandler = handler;
+  _ensureMethodCallHandler();
 }
 
 /// Registers a callback invoked when Android's translucent quick-push Activity
@@ -287,6 +365,46 @@ Future<bool> openBatteryOptimizationSettingsAndroid() async {
     return await _methodChannel.invokeMethod<bool>('openBatteryOptimizationSettings') ?? false;
   } catch (e) {
     _logger.warning('Could not open battery optimization settings', e);
+    return false;
+  }
+}
+
+/// Opens this app's Android notification settings when notification permission
+/// was denied permanently (or the notification channel was disabled).
+Future<bool> openNotificationSettingsAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('openNotificationSettings') ?? false;
+  } catch (e) {
+    _logger.warning('Could not open notification settings', e);
+    return false;
+  }
+}
+
+/// Opens HyperOS's app auto-start manager, with app-details fallback.
+Future<bool> openAutoStartSettingsAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('openAutoStartSettings') ?? false;
+  } catch (e) {
+    _logger.warning('Could not open auto-start settings', e);
+    return false;
+  }
+}
+
+/// Opens HyperOS battery/power settings for this app, with app-details fallback.
+Future<bool> openBatterySettingsAndroid() async {
+  if (defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    return await _methodChannel.invokeMethod<bool>('openBatterySettings') ?? false;
+  } catch (e) {
+    _logger.warning('Could not open power settings', e);
     return false;
   }
 }

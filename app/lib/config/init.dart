@@ -14,6 +14,7 @@ import 'package:localsend_app/pages/whats_new_page.dart';
 import 'package:localsend_app/provider/animation_provider.dart';
 import 'package:localsend_app/provider/app_arguments_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
+import 'package:localsend_app/provider/network/background_receive_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/clipboard_sync_service.dart';
@@ -32,12 +33,14 @@ import 'package:localsend_app/provider/window_dimensions_provider.dart';
 import 'package:localsend_app/util/changelog.dart';
 import 'package:localsend_app/util/i18n.dart';
 import 'package:localsend_app/util/native/autostart_helper.dart';
+import 'package:localsend_app/util/native/background_receive_service.dart';
 import 'package:localsend_app/util/native/cache_helper.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/native/context_menu_helper.dart';
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/device_info_helper.dart';
 import 'package:localsend_app/util/native/exit_helper.dart';
+import 'package:localsend_app/util/native/incoming_transfer_notification.dart';
 import 'package:localsend_app/util/native/macos_channel.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
@@ -71,6 +74,10 @@ Future<RefenaContainer> preInit(List<String> args) async {
   } else {
     WidgetsFlutterBinding.ensureInitialized();
   }
+
+  // Must run before runApp so notification-button commands from a restored
+  // foreground-service isolate can reach the main isolate.
+  initializeBackgroundReceiveCommunicationPort();
 
   initLogger(args.contains('-v') || args.contains('--verbose') ? Level.ALL : Level.INFO);
 
@@ -253,6 +260,11 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
     ref.redux(signalingProvider).dispatch(SetupSignalingConnection());
   }
 
+  // This runs after the first frame: restoring a persisted background-receive
+  // switch starts the foreground service while the app is visible, as Android
+  // requires. A missing notification permission is surfaced by the UI state.
+  await ref.notifier(backgroundReceiveProvider).initialize();
+
   if (checkPlatform([TargetPlatform.android])) {
     setQuickPushClipboardHandler((text) async {
       final result = await ref.read(clipboardSyncProvider).quickPushFromNative(text);
@@ -260,6 +272,9 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
     });
     setBackgroundClipboardHandler((text) async {
       await ref.read(clipboardSyncProvider).pushFromBackgroundMonitor(text);
+    });
+    setIncomingTransferActionHandler((sessionId, action) async {
+      await dispatchIncomingTransferAction(sessionId, action);
     });
     final pendingClipboard = await consumePendingQuickPushClipboardAndroid();
     if (pendingClipboard != null && pendingClipboard.trim().isNotEmpty) {

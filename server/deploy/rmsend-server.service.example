@@ -1,0 +1,25 @@
+# Managed by rmsend install.sh
+# Example systemd unit (server/install.sh install writes /etc/systemd/system/rmsend-server.service automatically).
+# Manual usage:
+#   cp server/deploy/rmsend-server.service.example /etc/systemd/system/rmsend-server.service
+#   mkdir -p /opt/rmsend
+#   cp .env.example /opt/rmsend/.env   # chmod 600; add RMSEND_MASTER_KEY=<64 hex> (or let binary write data-dir master_key)
+#   systemctl daemon-reload && systemctl enable --now rmsend-server
+[Unit]
+Description=Rmsend signaling and relay server
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/opt/rmsend/.env
+ExecStart=/opt/rmsend/rmsend-server
+Restart=always
+RestartSec=2
+MemoryMax=256M
+StateDirectory=rmsend
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

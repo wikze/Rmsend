@@ -1,7 +1,7 @@
 use crate::crypto::channel::{decrypt_channel_text, derive_channel_keys, encrypt_channel_text};
 use crate::webrtc::signaling::{
     ChannelMessageKind, ClientInfo, ClientInfoWithoutId, SignalingConnection, WsClientMessage,
-    WsServerMessage, WsServerRelayTextMessage, WsServerSdpMessage,
+    WsServerIceCandidateMessage, WsServerMessage, WsServerRelayTextMessage, WsServerSdpMessage,
 };
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,16 @@ enum MqttRoomFrame {
         target: Uuid,
         session_id: String,
         sdp: String,
+    },
+    Candidate {
+        from: Uuid,
+        target: Uuid,
+        session_id: String,
+        candidate: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sdp_mid: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sdp_mline_index: Option<u16>,
     },
     RelayText {
         from: ClientInfo,
@@ -271,6 +281,37 @@ fn open_frame(e2e_key: &[u8; 32], topic_hash: &str, bytes: &[u8]) -> Option<Mqtt
     serde_json::from_str(&json).ok()
 }
 
+#[cfg(any(feature = "webrtc-signaling", test))]
+fn register_mqtt_peer(
+    known_peers: &mut std::collections::HashMap<Uuid, std::time::Instant>,
+    token_to_peer_id: &mut std::collections::HashMap<String, Uuid>,
+    peer_id: Uuid,
+    token: &str,
+    now: std::time::Instant,
+) -> (Option<Uuid>, bool) {
+    let mut replaced_peer_id = None;
+    if !token.is_empty() {
+        if let Some(old_id) = token_to_peer_id.insert(token.to_string(), peer_id) {
+            if old_id != peer_id {
+                known_peers.remove(&old_id);
+                replaced_peer_id = Some(old_id);
+            }
+        }
+    }
+    let is_new = known_peers.insert(peer_id, now).is_none();
+    (replaced_peer_id, is_new)
+}
+
+#[cfg(any(feature = "webrtc-signaling", test))]
+fn remove_mqtt_peer(
+    known_peers: &mut std::collections::HashMap<Uuid, std::time::Instant>,
+    token_to_peer_id: &mut std::collections::HashMap<String, Uuid>,
+    peer_id: Uuid,
+) -> bool {
+    token_to_peer_id.retain(|_, v| *v != peer_id);
+    known_peers.remove(&peer_id).is_some()
+}
+
 #[cfg(feature = "webrtc-signaling")]
 pub async fn connect_mqtt_signaling(
     broker_urls: &[String],
@@ -335,8 +376,8 @@ pub async fn connect_mqtt_signaling(
     let initial_client = ClientInfo::from(info.clone(), peer_id);
     let own_client = Arc::new(Mutex::new(initial_client.clone()));
 
-    let (send_tx, mut send_rx) = mpsc::channel::<WsClientMessage>(32);
-    let (recv_tx, recv_rx) = mpsc::channel::<WsServerMessage>(32);
+    let (send_tx, mut send_rx) = mpsc::channel::<WsClientMessage>(128);
+    let (recv_tx, recv_rx) = mpsc::channel::<WsServerMessage>(128);
     let (internal_pub_tx, mut internal_pub_rx) = mpsc::channel::<MqttRoomFrame>(16);
 
     let _ = recv_tx
@@ -404,6 +445,14 @@ pub async fn connect_mqtt_signaling(
                                 session_id: sdp.session_id,
                                 sdp: sdp.sdp,
                             },
+                            WsClientMessage::Candidate(c) => MqttRoomFrame::Candidate {
+                                from: peer_id,
+                                target: c.target,
+                                session_id: c.session_id,
+                                candidate: c.candidate,
+                                sdp_mid: c.sdp_mid,
+                                sdp_mline_index: c.sdp_mline_index,
+                            },
                             WsClientMessage::RelayText(relay) => MqttRoomFrame::RelayText {
                                 from: own_client.lock().await.clone(),
                                 target: relay.target,
@@ -455,6 +504,7 @@ pub async fn connect_mqtt_signaling(
         let e2e_key = keys.e2e_key;
         async move {
             let mut known_peers: HashMap<Uuid, Instant> = HashMap::new();
+            let mut token_to_peer_id: HashMap<String, Uuid> = HashMap::new();
             let mut prune_tick = tokio::time::interval(Duration::from_secs(15));
             prune_tick.tick().await;
 
@@ -495,7 +545,18 @@ pub async fn connect_mqtt_signaling(
                                             reply_to: Some(peer.id),
                                         });
                                     }
-                                    let is_new = known_peers.insert(peer.id, Instant::now()).is_none();
+                                    let (replaced_id, is_new) = register_mqtt_peer(
+                                        &mut known_peers,
+                                        &mut token_to_peer_id,
+                                        peer.id,
+                                        &peer.token,
+                                        Instant::now(),
+                                    );
+                                    if let Some(old_id) = replaced_id {
+                                        if recv_tx.send(WsServerMessage::Left { peer_id: old_id }).await.is_err() {
+                                            return;
+                                        }
+                                    }
                                     let event = if is_new {
                                         WsServerMessage::Join { peer }
                                     } else {
@@ -509,7 +570,18 @@ pub async fn connect_mqtt_signaling(
                                     if peer.id == peer_id {
                                         continue;
                                     }
-                                    known_peers.insert(peer.id, Instant::now());
+                                    let (replaced_id, _) = register_mqtt_peer(
+                                        &mut known_peers,
+                                        &mut token_to_peer_id,
+                                        peer.id,
+                                        &peer.token,
+                                        Instant::now(),
+                                    );
+                                    if let Some(old_id) = replaced_id {
+                                        if recv_tx.send(WsServerMessage::Left { peer_id: old_id }).await.is_err() {
+                                            return;
+                                        }
+                                    }
                                     if recv_tx.send(WsServerMessage::Update { peer }).await.is_err() {
                                         return;
                                     }
@@ -518,7 +590,7 @@ pub async fn connect_mqtt_signaling(
                                     if leaving == peer_id {
                                         continue;
                                     }
-                                    if known_peers.remove(&leaving).is_some()
+                                    if remove_mqtt_peer(&mut known_peers, &mut token_to_peer_id, leaving)
                                         && recv_tx.send(WsServerMessage::Left { peer_id: leaving }).await.is_err()
                                     {
                                         return;
@@ -528,7 +600,18 @@ pub async fn connect_mqtt_signaling(
                                     if target != peer_id || from.id == peer_id {
                                         continue;
                                     }
-                                    known_peers.insert(from.id, Instant::now());
+                                    let (replaced_id, _) = register_mqtt_peer(
+                                        &mut known_peers,
+                                        &mut token_to_peer_id,
+                                        from.id,
+                                        &from.token,
+                                        Instant::now(),
+                                    );
+                                    if let Some(old_id) = replaced_id {
+                                        if recv_tx.send(WsServerMessage::Left { peer_id: old_id }).await.is_err() {
+                                            return;
+                                        }
+                                    }
                                     let msg = WsServerMessage::Offer(WsServerSdpMessage {
                                         peer: from,
                                         session_id,
@@ -542,12 +625,46 @@ pub async fn connect_mqtt_signaling(
                                     if target != peer_id || from.id == peer_id {
                                         continue;
                                     }
-                                    known_peers.insert(from.id, Instant::now());
+                                    let (replaced_id, _) = register_mqtt_peer(
+                                        &mut known_peers,
+                                        &mut token_to_peer_id,
+                                        from.id,
+                                        &from.token,
+                                        Instant::now(),
+                                    );
+                                    if let Some(old_id) = replaced_id {
+                                        if recv_tx.send(WsServerMessage::Left { peer_id: old_id }).await.is_err() {
+                                            return;
+                                        }
+                                    }
                                     let msg = WsServerMessage::Answer(WsServerSdpMessage {
                                         peer: from,
                                         session_id,
                                         sdp,
                                     });
+                                    if recv_tx.send(msg).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                MqttRoomFrame::Candidate {
+                                    from,
+                                    target,
+                                    session_id,
+                                    candidate,
+                                    sdp_mid,
+                                    sdp_mline_index,
+                                } => {
+                                    if target != peer_id || from == peer_id {
+                                        continue;
+                                    }
+                                    let msg =
+                                        WsServerMessage::Candidate(WsServerIceCandidateMessage {
+                                            peer_id: from,
+                                            session_id,
+                                            candidate,
+                                            sdp_mid,
+                                            sdp_mline_index,
+                                        });
                                     if recv_tx.send(msg).await.is_err() {
                                         return;
                                     }
@@ -570,7 +687,18 @@ pub async fn connect_mqtt_signaling(
                                             continue;
                                         }
                                     }
-                                    known_peers.insert(from.id, Instant::now());
+                                    let (replaced_id, _) = register_mqtt_peer(
+                                        &mut known_peers,
+                                        &mut token_to_peer_id,
+                                        from.id,
+                                        &from.token,
+                                        Instant::now(),
+                                    );
+                                    if let Some(old_id) = replaced_id {
+                                        if recv_tx.send(WsServerMessage::Left { peer_id: old_id }).await.is_err() {
+                                            return;
+                                        }
+                                    }
                                     let msg = WsServerMessage::RelayText(WsServerRelayTextMessage {
                                         message_id,
                                         sender: from,
@@ -596,7 +724,7 @@ pub async fn connect_mqtt_signaling(
                             .map(|(id, _)| *id)
                             .collect();
                         for id in expired {
-                            known_peers.remove(&id);
+                            remove_mqtt_peer(&mut known_peers, &mut token_to_peer_id, id);
                             if recv_tx.send(WsServerMessage::Left { peer_id: id }).await.is_err() {
                                 return;
                             }
@@ -714,6 +842,40 @@ mod tests {
                 payload: b"{\"n\":\"1\",\"p\":\"2\"}".to_vec(),
             })
         );
+    }
+
+    #[test]
+    fn mqtt_peer_replacement_clears_old_id_for_same_token() {
+        let mut known_peers = std::collections::HashMap::new();
+        let mut token_to_peer_id = std::collections::HashMap::new();
+        let now = std::time::Instant::now();
+        let old_id = Uuid::new_v4();
+        let new_id = Uuid::new_v4();
+
+        let (replaced1, is_new1) =
+            register_mqtt_peer(&mut known_peers, &mut token_to_peer_id, old_id, "fp-a", now);
+        assert_eq!(replaced1, None);
+        assert!(is_new1);
+
+        // Same peer_id heartbeat is not new and does not replace anything.
+        let (replaced2, is_new2) =
+            register_mqtt_peer(&mut known_peers, &mut token_to_peer_id, old_id, "fp-a", now);
+        assert_eq!(replaced2, None);
+        assert!(!is_new2);
+
+        // Reconnect with same token and new peer_id immediately evicts old_id.
+        let (replaced3, is_new3) =
+            register_mqtt_peer(&mut known_peers, &mut token_to_peer_id, new_id, "fp-a", now);
+        assert_eq!(replaced3, Some(old_id));
+        assert!(is_new3);
+        assert!(!known_peers.contains_key(&old_id));
+        assert!(known_peers.contains_key(&new_id));
+        assert_eq!(token_to_peer_id.get("fp-a"), Some(&new_id));
+
+        // Leave removes both maps cleanly.
+        assert!(remove_mqtt_peer(&mut known_peers, &mut token_to_peer_id, new_id));
+        assert!(!known_peers.contains_key(&new_id));
+        assert!(!token_to_peer_id.contains_key("fp-a"));
     }
 
     #[test]

@@ -7,6 +7,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -45,6 +46,7 @@ private const val REQUEST_CODE_SHIZUKU = 7
 private const val MESSAGE_NOTIFICATION_CHANNEL_ID = "rmsend_messages"
 private const val QUICK_PUSH_NOTIFICATION_CHANNEL_ID = "rmsend_quick_push"
 private const val QUICK_PUSH_NOTIFICATION_ID = 9001
+private const val TRANSFER_LIVE_NOTIFICATION_CHANNEL_ID = "rmsend_transfer_live"
 
 // Not available as a constant in compileSdk 36.
 private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -111,6 +113,27 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        fun deliverIncomingTransferAction(context: Context, sessionId: String, action: String, notificationId: Int) {
+            val channel = activeChannel
+            if (channel != null) {
+                Handler(Looper.getMainLooper()).post {
+                    channel.invokeMethod(
+                        "onIncomingTransferAction",
+                        mapOf(
+                            "sessionId" to sessionId,
+                            "action" to action,
+                            "notificationId" to notificationId,
+                        ),
+                    )
+                }
+            } else if (action == "accept") {
+                val launchIntent = createDefaultIntent(context).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                context.startActivity(launchIntent)
+            }
+        }
+
         fun withNewEngine(): NewEngineIntentBuilder {
             return NewEngineIntentBuilder(MainActivity::class.java)
         }
@@ -164,11 +187,21 @@ class MainActivity : FlutterActivity() {
 
                 "openFileForWriting" -> handleOpenFileForWriting(call, result)
 
+                "deleteContentUri" -> handleDeleteContentUri(call, result)
+
                 "scanFile" -> handleScanFile(call, result)
 
                 "openContentUri" -> {
-                    openUri(context, call.argument<String>("uri")!!)
-                    result.success(null)
+                    val uriStr = call.argument<String>("uri")
+                    if (uriStr == null) {
+                        result.error("INVALID_ARGUMENT", "Missing uri", null)
+                    } else {
+                        try {
+                            result.success(openUri(context, uriStr))
+                        } catch (e: Exception) {
+                            result.error("OPEN_URI_FAILED", e.message ?: "Failed to open URI", null)
+                        }
+                    }
                 }
 
                 "openGallery" -> {
@@ -208,6 +241,10 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "showMessageNotification" -> handleShowMessageNotification(call, result)
+
+                "showTransferLiveNotification" -> handleShowTransferLiveNotification(call, result)
+
+                "cancelTransferLiveNotification" -> handleCancelTransferLiveNotification(call, result)
 
                 "setQuickPushNotification" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
@@ -287,6 +324,10 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+
+                "openNotificationSettings" -> result.success(openAppNotificationSettings())
+                "openAutoStartSettings" -> result.success(openHyperOsAutoStartSettings())
+                "openBatterySettings" -> result.success(openHyperOsBatterySettings())
 
                 "scanQrCode" -> {
                     pendingResult = result
@@ -372,6 +413,67 @@ class MainActivity : FlutterActivity() {
         return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun openAppDetailsSettings(): Boolean {
+        return try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openAppNotificationSettings(): Boolean {
+        return try {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            true
+        } catch (_: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    private fun launchFirstAvailable(intents: List<Intent>): Boolean {
+        for (intent in intents) {
+            try {
+                startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            } catch (_: Exception) {
+                // Try the next documented/known HyperOS entry, then app details.
+            }
+        }
+        return false
+    }
+
+    private fun openHyperOsAutoStartSettings(): Boolean {
+        val candidates = listOf(
+            Intent("miui.intent.action.OP_AUTO_START"),
+            Intent().setComponent(
+                ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+            ),
+            Intent().setComponent(
+                ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartActivity")
+            ),
+        )
+        return launchFirstAvailable(candidates) || openAppDetailsSettings()
+    }
+
+    private fun openHyperOsBatterySettings(): Boolean {
+        val candidates = listOf(
+            Intent("miui.intent.action.POWER_SETTINGS"),
+            Intent("miui.intent.action.BATTERY_SETTINGS"),
+        )
+        return launchFirstAvailable(candidates) || openAppDetailsSettings()
+    }
+
     private fun handleShowMessageNotification(call: MethodCall, result: MethodChannel.Result) {
         if (!hasNotificationPermission()) {
             result.success(false)
@@ -429,7 +531,8 @@ class MainActivity : FlutterActivity() {
         ).build()
 
         val notification = builder
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.mipmap.ic_launcher_quicktile_foreground)
+            .setColor(0xFF00897B.toInt())
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
@@ -439,6 +542,151 @@ class MainActivity : FlutterActivity() {
             .build()
 
         notificationManager.notify(notificationId, notification)
+        result.success(true)
+    }
+
+    private fun handleShowTransferLiveNotification(call: MethodCall, result: MethodChannel.Result) {
+        if (!hasNotificationPermission()) {
+            result.success(false)
+            return
+        }
+
+        val notificationId = call.argument<Int>("notificationId") ?: run {
+            result.success(false)
+            return
+        }
+        val sessionId = call.argument<String>("sessionId") ?: ""
+        val phase = call.argument<String>("phase") ?: "waiting"
+        val title = call.argument<String>("title") ?: "Rmsend"
+        val body = call.argument<String>("body") ?: ""
+        val shortText = call.argument<String>("shortText")
+        val progress = call.argument<Int>("progress")
+        val showActions = call.argument<Boolean>("showActions") ?: false
+
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                TRANSFER_LIVE_NOTIFICATION_CHANNEL_ID,
+                "文件接收与实时进度",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+
+        val isOngoing = phase == "waiting" || phase == "progress"
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, TRANSFER_LIVE_NOTIFICATION_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        builder
+            .setSmallIcon(R.mipmap.ic_launcher_quicktile_foreground)
+            .setColor(0xFF00897B.toInt())
+            .setContentTitle(title)
+            .setContentText(body)
+            .setOngoing(isOngoing)
+            .setOnlyAlertOnce(phase == "progress")
+            .setAutoCancel(!isOngoing)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(if (phase == "waiting") Notification.CATEGORY_EVENT else Notification.CATEGORY_PROGRESS)
+            .setContentIntent(openPendingIntent)
+
+        when (phase) {
+            "waiting" -> {
+                builder.setStyle(Notification.BigTextStyle().bigText(body))
+                if (showActions && sessionId.isNotEmpty()) {
+                    val baseReq = (notificationId and 0x3fffffff) * 2
+                    val acceptIntent = Intent(this, TransferActionReceiver::class.java).apply {
+                        action = TransferActionReceiver.ACTION_ACCEPT_TRANSFER
+                        putExtra(TransferActionReceiver.EXTRA_SESSION_ID, sessionId)
+                        putExtra(TransferActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                    }
+                    val acceptPendingIntent = PendingIntent.getBroadcast(
+                        this,
+                        baseReq,
+                        acceptIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    val declineIntent = Intent(this, TransferActionReceiver::class.java).apply {
+                        action = TransferActionReceiver.ACTION_DECLINE_TRANSFER
+                        putExtra(TransferActionReceiver.EXTRA_SESSION_ID, sessionId)
+                        putExtra(TransferActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                    }
+                    val declinePendingIntent = PendingIntent.getBroadcast(
+                        this,
+                        baseReq + 1,
+                        declineIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    builder.addAction(Notification.Action.Builder(null, "接受", acceptPendingIntent).build())
+                    builder.addAction(Notification.Action.Builder(null, "拒绝", declinePendingIntent).build())
+                }
+            }
+
+            "progress" -> {
+                if (Build.VERSION.SDK_INT >= 36) {
+                    val progressStyle = Notification.ProgressStyle().apply {
+                        if (progress != null && progress in 0..100) {
+                            setProgress(progress)
+                            setStyledByProgress(true)
+                            addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(0xFF00897B.toInt()))
+                        } else {
+                            setProgressIndeterminate(true)
+                        }
+                    }
+                    builder.setStyle(progressStyle)
+                } else {
+                    if (progress != null && progress in 0..100) {
+                        builder.setProgress(100, progress, false)
+                    } else {
+                        builder.setProgress(0, 0, true)
+                    }
+                }
+            }
+
+            else -> {
+                builder.setStyle(Notification.BigTextStyle().bigText(body))
+            }
+        }
+
+        if (isOngoing) {
+            // Request Android 16+ Live Updates / HyperOS Super Island promotion.
+            // Framework Notification.Builder reads this exact extra key.
+            builder.addExtras(
+                android.os.Bundle().apply {
+                    putBoolean("android.requestPromotedOngoing", true)
+                },
+            )
+            if (Build.VERSION.SDK_INT >= 36 && !shortText.isNullOrBlank()) {
+                builder.setShortCriticalText(shortText)
+            }
+        }
+
+        notificationManager.notify(notificationId, builder.build())
+        result.success(true)
+    }
+
+    private fun handleCancelTransferLiveNotification(call: MethodCall, result: MethodChannel.Result) {
+        val notificationId = call.argument<Int>("notificationId")
+        if (notificationId != null) {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.cancel(notificationId)
+        }
         result.success(true)
     }
 
@@ -489,7 +737,8 @@ class MainActivity : FlutterActivity() {
         ).build()
 
         val notification = builder
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.mipmap.ic_launcher_quicktile_foreground)
+            .setColor(0xFF00897B.toInt())
             .setContentTitle("Rmsend 剪贴板快捷推送")
             .setContentText("点此立即推送剪贴板到电脑（无需切回应用）")
             .setOngoing(true)
@@ -616,6 +865,7 @@ class MainActivity : FlutterActivity() {
                     mapOf(
                         "uri" to documentUri.toString(),
                         "fd" to it.detachFd(),
+                        "displayName" to queryDocumentDisplayName(documentUri, fileName),
                     )
                 )
             }
@@ -623,6 +873,50 @@ class MainActivity : FlutterActivity() {
             result.error("PERMISSION_DENIED", e.message ?: "Permission denied for content URI", null)
         } catch (e: Exception) {
             result.error("CREATE_FAILED", e.message ?: "Failed to create file", null)
+        }
+    }
+
+    /// Returns the name the provider actually assigned. Providers append a
+    /// number on name collisions, so this can differ from the requested name.
+    private fun queryDocumentDisplayName(uri: Uri, fallback: String): String {
+        return try {
+            contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) ?: fallback else fallback
+            } ?: fallback
+        } catch (e: Exception) {
+            fallback
+        }
+    }
+
+    /// Deletes a document this app created, used to clean up a partial receive.
+    private fun handleDeleteContentUri(call: MethodCall, result: MethodChannel.Result) {
+        val uriString = call.argument<String>("uri")
+        if (uriString == null) {
+            result.error("INVALID_ARGUMENT", "Missing content URI", null)
+            return
+        }
+
+        val uri = Uri.parse(uriString)
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            result.error("INVALID_ARGUMENT", "Expected a content:// URI", null)
+            return
+        }
+
+        try {
+            result.success(DocumentsContract.deleteDocument(contentResolver, uri))
+        } catch (e: java.io.FileNotFoundException) {
+            // Already gone: cleanup is idempotent.
+            result.success(false)
+        } catch (e: SecurityException) {
+            result.error("PERMISSION_DENIED", e.message ?: "Permission denied for content URI", null)
+        } catch (e: Exception) {
+            result.error("DELETE_FAILED", e.message ?: "Failed to delete content URI", null)
         }
     }
 

@@ -6,7 +6,7 @@ import 'package:uuid/uuid.dart';
 
 part 'channel_config.mapper.dart';
 
-const defaultStunServers = ['stun:stun.miwifi.com:3478', 'stun:stun.l.google.com:19302'];
+const defaultStunServers = ['stun:stun.miwifi.com:3478', 'stun:stun.qq.com:3478', 'stun:stun.chat.bilibili.com:3478'];
 final _channelIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
 /// Persisted configuration for a single signaling / relay channel.
@@ -25,6 +25,16 @@ class ChannelConfig with ChannelConfigMappable {
   final String turnUsername;
   final String turnCredential;
   final String? serverProfileId;
+
+  /// Server-assigned channel revision (0 for legacy/unsynced channels).
+  final int revision;
+
+  /// Monotonic password/key version from the server registry.
+  final int keyVersion;
+
+  /// True when this channel is managed by the server-level configuration registry.
+  final bool serverManaged;
+
   final String transport;
   final int nameUpdatedAt;
 
@@ -42,6 +52,9 @@ class ChannelConfig with ChannelConfigMappable {
     this.turnUsername = '',
     this.turnCredential = '',
     this.serverProfileId,
+    this.revision = 0,
+    this.keyVersion = 0,
+    this.serverManaged = false,
     this.transport = 'ws',
     this.nameUpdatedAt = 0,
   });
@@ -120,6 +133,9 @@ class ChannelConfig with ChannelConfigMappable {
       'turnCredential': includeTurn ? turnCredential : '',
       if (transport != 'ws') 'transport': transport,
       if (nameUpdatedAt > 0) 'nameUpdatedAt': nameUpdatedAt,
+      if (revision > 0) 'revision': revision,
+      if (keyVersion > 0) 'keyVersion': keyVersion,
+      if (serverManaged) 'serverManaged': true,
     };
     final encoded = base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
     return 'rmsend://channel?d=$encoded';
@@ -172,6 +188,9 @@ class ChannelConfig with ChannelConfigMappable {
         turnUsername: (map['turnUsername'] as String?) ?? '',
         turnCredential: (map['turnCredential'] as String?) ?? '',
         serverProfileId: null,
+        revision: (map['revision'] as num?)?.toInt() ?? 0,
+        keyVersion: (map['keyVersion'] as num?)?.toInt() ?? 0,
+        serverManaged: map['serverManaged'] == true,
         transport: transport,
         nameUpdatedAt: (map['nameUpdatedAt'] as num?)?.toInt() ?? 0,
       );
@@ -183,7 +202,12 @@ class ChannelConfig with ChannelConfigMappable {
   /// Builds ICE server configs for WebRTC (STUN first, optional TURN relay fallback).
   List<IceServerConfig> toIceServers() {
     final result = <IceServerConfig>[];
-    final stuns = stunServers.map(normalizeStunUrl).where((e) => e.isNotEmpty).toList();
+    final normalizedStuns = stunServers.map(normalizeStunUrl).where((e) => e.isNotEmpty).toList();
+    // Move Google STUN last so mainland China networks don't stall on blocked endpoints first.
+    final stuns = [
+      ...normalizedStuns.where((e) => !e.toLowerCase().contains('stun.l.google.com')),
+      ...normalizedStuns.where((e) => e.toLowerCase().contains('stun.l.google.com')),
+    ];
     if (stuns.isNotEmpty) {
       result.add(IceServerConfig(urls: stuns));
     }
@@ -215,5 +239,7 @@ class ChannelConfig with ChannelConfigMappable {
     turnUsername,
     turnCredential,
     transport,
+    keyVersion,
+    serverManaged,
   ]);
 }

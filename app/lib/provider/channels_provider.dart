@@ -20,6 +20,12 @@ class ChannelsService extends ReduxNotifier<List<ChannelConfig>> {
 
   @override
   List<ChannelConfig> init() => _persistence.getChannels();
+
+  /// Directly updates state after external persistence write (used by control-plane sync).
+  Future<void> applyExternalList(List<ChannelConfig> next) async {
+    await _persistence.setChannels(next);
+    await _ref.redux(channelsProvider).dispatchAsync(ApplyServerSyncChannelsAction(next));
+  }
 }
 
 class AddChannelAction extends AsyncReduxAction<ChannelsService, List<ChannelConfig>> with GlobalActions {
@@ -140,6 +146,24 @@ class RemoveChannelAction extends AsyncReduxAction<ChannelsService, List<Channel
     final next = state.where((e) => e.id != channelConfigId).toList();
     await notifier._persistence.setChannels(next);
     return next;
+  }
+
+  @override
+  void after() {
+    notifier._ref.redux(signalingProvider).dispatch(SyncSignalingChannelsAction());
+  }
+}
+
+/// Atomically replaces the channel list with a server-synchronized result and restarts signaling loops.
+class ApplyServerSyncChannelsAction extends AsyncReduxAction<ChannelsService, List<ChannelConfig>> with GlobalActions {
+  final List<ChannelConfig> nextChannels;
+
+  ApplyServerSyncChannelsAction(this.nextChannels);
+
+  @override
+  Future<List<ChannelConfig>> reduce() async {
+    await notifier._persistence.setChannels(nextChannels);
+    return nextChannels;
   }
 
   @override

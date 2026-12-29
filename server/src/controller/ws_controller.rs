@@ -12,9 +12,9 @@ use axum::response::Response;
 use futures_util::stream::StreamExt;
 use futures_util::SinkExt;
 use localsend::webrtc::signaling::{
-    ChannelMessageKind, ClientInfo, ClientInfoWithoutId, WsClientMessage,
-    WsClientRelayTextMessage, WsClientSdpMessage, WsServerMessage, WsServerRelayTextMessage,
-    WsServerSdpMessage,
+    ChannelMessageKind, ClientInfo, ClientInfoWithoutId, WsClientIceCandidateMessage,
+    WsClientMessage, WsClientRelayTextMessage, WsClientSdpMessage, WsServerIceCandidateMessage,
+    WsServerMessage, WsServerRelayTextMessage, WsServerSdpMessage,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -32,7 +32,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Buffer for messages to a single peer.
 /// Messages to a peer with a full buffer are dropped instead of blocking the sender.
-const PEER_CHANNEL_CAPACITY: usize = 32;
+const PEER_CHANNEL_CAPACITY: usize = 128;
 
 /// Maximum allowed length for the base64 nonce field on relayed text messages.
 const MAX_NONCE_BYTES: usize = 128;
@@ -102,13 +102,33 @@ fn token_matches(expected: &str, provided: &str) -> bool {
     expected.as_bytes().ct_eq(provided.as_bytes()).into()
 }
 
+fn is_signed_owner_request(state: &AppState, headers: &HeaderMap, path_with_query: &str) -> bool {
+    let Some(cp) = state.control_plane() else { return false };
+    let Some(device_id) = headers.get("x-rmsend-device").and_then(|v| v.to_str().ok()).map(str::trim) else {
+        return false;
+    };
+    let Some(device) = cp.find_device(device_id) else { return false };
+    if device.status != "active" || device.role != "owner" {
+        return false;
+    }
+    crate::control::auth::verify_headers_for_device(&device.public_key, &axum::http::Method::GET, path_with_query, b"", headers)
+}
+
 pub async fn ws_handler(
     State(state): State<AppState>,
     ws: WebSocketUpgrade,
     Query(payload): Query<WsQuery>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    req_uri: axum::http::Uri,
 ) -> Result<Response<Body>, AppError> {
+    let path_with_query = req_uri.path().to_string();
+    // Owner devices authenticated via X-Rmsend-* headers may connect without a
+    // shared SERVER_ACCESS_TOKEN (channel password check below still applies).
+    let is_owner_signed = is_signed_owner_request(&state, &headers, &path_with_query);
+
+
+
     if let Some(expected_token) = state.config.server_access_token.as_deref() {
         let provided = payload
             .k
@@ -122,16 +142,41 @@ pub async fn ws_handler(
                     return true;
                 }
                 if let Some(ch) = payload.c.as_deref().map(str::trim).filter(|c| validate_channel_id(c)) {
-                    return localsend::crypto::channel::verify_channel_ticket(expected_token, ch, token);
+                    if localsend::crypto::channel::verify_channel_ticket(expected_token, ch, token) {
+                        return true;
+                    }
+                    if let Some(cp) = state.control_plane() {
+                        if cp.is_valid_guest_ticket(ch, token) {
+                            return true;
+                        }
+                    }
                 }
                 false
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || is_owner_signed;
         if !authorized {
             return Err(AppError::status(
                 StatusCode::FORBIDDEN,
                 Some("Invalid server access token".to_string()),
             ));
+        }
+    }
+
+    // A device presenting X-Rmsend-* headers must be a valid active owner with a valid signature;
+    // revoked devices are rejected outright so revoked owners cannot join rooms anonymously.
+    if headers.contains_key("x-rmsend-device") {
+        if let Some(cp) = state.control_plane() {
+            if let Some(device_id) = headers.get("x-rmsend-device").and_then(|v| v.to_str().ok()).map(str::trim) {
+                if let Some(dev) = cp.find_device(device_id) {
+                    if dev.status == "revoked" {
+                        return Err(AppError::status(StatusCode::FORBIDDEN, Some("Device revoked".to_string())));
+                    }
+                }
+            }
+            if !is_owner_signed {
+                return Err(AppError::status(StatusCode::UNAUTHORIZED, Some("Invalid device signature".to_string())));
+            }
         }
     }
 
@@ -178,6 +223,31 @@ pub async fn ws_handler(
 
             let room_key = format!("ch:{raw_c}");
             let now = Instant::now();
+
+            // Registry-backed channels enforce the authoritative server password hash.
+            if let Some(cp) = state.control_plane() {
+                match cp.channel_auth_lookup(raw_c) {
+                    crate::control::store::ChannelAuthLookup::Deleted => {
+                        return Err(AppError::status(
+                            StatusCode::UNAUTHORIZED,
+                            Some("Channel deleted or unavailable".to_string()),
+                        ));
+                    }
+                    crate::control::store::ChannelAuthLookup::Active { auth_hash: expected_hash, .. } => {
+                        if auth_hash.as_ref().map(|h| h.as_slice()) != Some(&expected_hash[..]) {
+                            // Allow a short grace period? Requirement: old password new connections rejected.
+                            return Err(AppError::status(
+                                StatusCode::UNAUTHORIZED,
+                                Some("Invalid channel password".to_string()),
+                            ));
+                        }
+                        if let Some(entry) = state.rooms.read().await.get(&room_key).cloned() {
+                            entry.lock().await.auth_hash = Some(expected_hash);
+                        }
+                    }
+                    crate::control::store::ChannelAuthLookup::NotFound => {}
+                }
+            }
             {
                 let (existing_entry, room_count) = {
                     let rooms = state.rooms.read().await;
@@ -523,6 +593,18 @@ async fn handle_socket(
                             )
                             .await
                         }
+                        WsClientMessage::Candidate(cand) => {
+                            if cand.candidate.len() > 2048 || cand.session_id.len() > 128 {
+                                continue;
+                            }
+                            send_candidate_to_peer_with_lock(
+                                &rooms_clone,
+                                &room_key_clone,
+                                peer_id,
+                                cand,
+                            )
+                            .await
+                        }
                         WsClientMessage::RelayText(relay) => {
                             if relay.payload.len() > config.max_text_payload_bytes
                                 || relay.nonce.len() > MAX_NONCE_BYTES
@@ -685,6 +767,32 @@ async fn send_to_peer_with_lock(
         };
 
         let _ = tx.try_send(server_message);
+    }
+}
+
+async fn send_candidate_to_peer_with_lock(
+    rooms: &RoomMap,
+    room_key: &str,
+    origin_peer_id: Uuid,
+    cand: WsClientIceCandidateMessage,
+) {
+    let mut target_peer_tx: Option<mpsc::Sender<WsServerMessage>> = None;
+    if let Some(entry) = rooms.read().await.get(room_key).cloned() {
+        let mut room = entry.lock().await;
+        room.last_active = Instant::now();
+        if let Some(peer_state) = room.peers.get(&cand.target) {
+            target_peer_tx = Some(peer_state.tx.clone());
+        }
+    }
+
+    if let Some(tx) = target_peer_tx {
+        let _ = tx.try_send(WsServerMessage::Candidate(WsServerIceCandidateMessage {
+            peer_id: origin_peer_id,
+            session_id: cand.session_id,
+            candidate: cand.candidate,
+            sdp_mid: cand.sdp_mid,
+            sdp_mline_index: cand.sdp_mline_index,
+        }));
     }
 }
 

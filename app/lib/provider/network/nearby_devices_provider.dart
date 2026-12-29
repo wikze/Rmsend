@@ -119,10 +119,16 @@ class RegisterSignalingDeviceAction extends ReduxAction<NearbyDevicesService, Ne
   @override
   NearbyDevicesState reduce() {
     final Set<Device> existingDevices = state.signalingDevices[device.fingerprint]?.toSet() ?? {};
-    final existingDevice = existingDevices.firstWhereOrNull((e) => e.signalingId == device.signalingId);
-    if (existingDevice != null) {
-      existingDevices.remove(existingDevice);
-    }
+    final incomingChannelIds = device.channels.whereType<SignalingChannel>().map((c) => c.channelConfigId).where((id) => id.isNotEmpty).toSet();
+    existingDevices.removeWhere((e) {
+      if (e.signalingId == device.signalingId) {
+        return true;
+      }
+      if (incomingChannelIds.isEmpty) {
+        return false;
+      }
+      return e.channels.whereType<SignalingChannel>().any((c) => incomingChannelIds.contains(c.channelConfigId));
+    });
     existingDevices.add(device);
 
     return state.copyWith(

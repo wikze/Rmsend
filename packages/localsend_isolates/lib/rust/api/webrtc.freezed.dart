@@ -212,7 +212,7 @@ return error(_that.field0);case _:
 
 class RTCStatus_SdpExchanged extends RTCStatus {
   const RTCStatus_SdpExchanged(): super._();
-  
+
 
 
 
@@ -244,7 +244,7 @@ String toString() {
 
 class RTCStatus_Connected extends RTCStatus {
   const RTCStatus_Connected(): super._();
-  
+
 
 
 
@@ -276,7 +276,7 @@ String toString() {
 
 class RTCStatus_PinRequired extends RTCStatus {
   const RTCStatus_PinRequired(): super._();
-  
+
 
 
 
@@ -308,7 +308,7 @@ String toString() {
 
 class RTCStatus_TooManyAttempts extends RTCStatus {
   const RTCStatus_TooManyAttempts(): super._();
-  
+
 
 
 
@@ -340,7 +340,7 @@ String toString() {
 
 class RTCStatus_Declined extends RTCStatus {
   const RTCStatus_Declined(): super._();
-  
+
 
 
 
@@ -372,7 +372,7 @@ String toString() {
 
 class RTCStatus_Sending extends RTCStatus {
   const RTCStatus_Sending(): super._();
-  
+
 
 
 
@@ -404,7 +404,7 @@ String toString() {
 
 class RTCStatus_Finished extends RTCStatus {
   const RTCStatus_Finished(): super._();
-  
+
 
 
 
@@ -436,7 +436,7 @@ String toString() {
 
 class RTCStatus_Error extends RTCStatus {
   const RTCStatus_Error(this.field0): super._();
-  
+
 
  final  String field0;
 
@@ -541,7 +541,7 @@ extension WsServerMessagePatterns on WsServerMessage {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( WsServerMessage_Hello value)?  hello,TResult Function( WsServerMessage_Join value)?  join,TResult Function( WsServerMessage_Update value)?  update,TResult Function( WsServerMessage_Left value)?  left,TResult Function( WsServerMessage_Offer value)?  offer,TResult Function( WsServerMessage_Answer value)?  answer,TResult Function( WsServerMessage_RelayText value)?  relayText,TResult Function( WsServerMessage_Error value)?  error,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( WsServerMessage_Hello value)?  hello,TResult Function( WsServerMessage_Join value)?  join,TResult Function( WsServerMessage_Update value)?  update,TResult Function( WsServerMessage_Left value)?  left,TResult Function( WsServerMessage_Offer value)?  offer,TResult Function( WsServerMessage_Answer value)?  answer,TResult Function( WsServerMessage_Candidate value)?  candidate,TResult Function( WsServerMessage_RelayText value)?  relayText,TResult Function( WsServerMessage_Error value)?  error,TResult Function( WsServerMessage_ConfigChanged value)?  configChanged,TResult Function( WsServerMessage_DeviceRequest value)?  deviceRequest,TResult Function( WsServerMessage_DeviceChanged value)?  deviceChanged,TResult Function( WsServerMessage_DeviceRevoked value)?  deviceRevoked,TResult Function( WsServerMessage_ControlHello value)?  controlHello,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
@@ -550,9 +550,15 @@ return join(_that);case WsServerMessage_Update() when update != null:
 return update(_that);case WsServerMessage_Left() when left != null:
 return left(_that);case WsServerMessage_Offer() when offer != null:
 return offer(_that);case WsServerMessage_Answer() when answer != null:
-return answer(_that);case WsServerMessage_RelayText() when relayText != null:
+return answer(_that);case WsServerMessage_Candidate() when candidate != null:
+return candidate(_that);case WsServerMessage_RelayText() when relayText != null:
 return relayText(_that);case WsServerMessage_Error() when error != null:
-return error(_that);case _:
+return error(_that);case WsServerMessage_ConfigChanged() when configChanged != null:
+return configChanged(_that);case WsServerMessage_DeviceRequest() when deviceRequest != null:
+return deviceRequest(_that);case WsServerMessage_DeviceChanged() when deviceChanged != null:
+return deviceChanged(_that);case WsServerMessage_DeviceRevoked() when deviceRevoked != null:
+return deviceRevoked(_that);case WsServerMessage_ControlHello() when controlHello != null:
+return controlHello(_that);case _:
   return orElse();
 
 }
@@ -570,7 +576,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( WsServerMessage_Hello value)  hello,required TResult Function( WsServerMessage_Join value)  join,required TResult Function( WsServerMessage_Update value)  update,required TResult Function( WsServerMessage_Left value)  left,required TResult Function( WsServerMessage_Offer value)  offer,required TResult Function( WsServerMessage_Answer value)  answer,required TResult Function( WsServerMessage_RelayText value)  relayText,required TResult Function( WsServerMessage_Error value)  error,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( WsServerMessage_Hello value)  hello,required TResult Function( WsServerMessage_Join value)  join,required TResult Function( WsServerMessage_Update value)  update,required TResult Function( WsServerMessage_Left value)  left,required TResult Function( WsServerMessage_Offer value)  offer,required TResult Function( WsServerMessage_Answer value)  answer,required TResult Function( WsServerMessage_Candidate value)  candidate,required TResult Function( WsServerMessage_RelayText value)  relayText,required TResult Function( WsServerMessage_Error value)  error,required TResult Function( WsServerMessage_ConfigChanged value)  configChanged,required TResult Function( WsServerMessage_DeviceRequest value)  deviceRequest,required TResult Function( WsServerMessage_DeviceChanged value)  deviceChanged,required TResult Function( WsServerMessage_DeviceRevoked value)  deviceRevoked,required TResult Function( WsServerMessage_ControlHello value)  controlHello,}){
 final _that = this;
 switch (_that) {
 case WsServerMessage_Hello():
@@ -579,9 +585,15 @@ return join(_that);case WsServerMessage_Update():
 return update(_that);case WsServerMessage_Left():
 return left(_that);case WsServerMessage_Offer():
 return offer(_that);case WsServerMessage_Answer():
-return answer(_that);case WsServerMessage_RelayText():
+return answer(_that);case WsServerMessage_Candidate():
+return candidate(_that);case WsServerMessage_RelayText():
 return relayText(_that);case WsServerMessage_Error():
-return error(_that);}
+return error(_that);case WsServerMessage_ConfigChanged():
+return configChanged(_that);case WsServerMessage_DeviceRequest():
+return deviceRequest(_that);case WsServerMessage_DeviceChanged():
+return deviceChanged(_that);case WsServerMessage_DeviceRevoked():
+return deviceRevoked(_that);case WsServerMessage_ControlHello():
+return controlHello(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -595,7 +607,7 @@ return error(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( WsServerMessage_Hello value)?  hello,TResult? Function( WsServerMessage_Join value)?  join,TResult? Function( WsServerMessage_Update value)?  update,TResult? Function( WsServerMessage_Left value)?  left,TResult? Function( WsServerMessage_Offer value)?  offer,TResult? Function( WsServerMessage_Answer value)?  answer,TResult? Function( WsServerMessage_RelayText value)?  relayText,TResult? Function( WsServerMessage_Error value)?  error,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( WsServerMessage_Hello value)?  hello,TResult? Function( WsServerMessage_Join value)?  join,TResult? Function( WsServerMessage_Update value)?  update,TResult? Function( WsServerMessage_Left value)?  left,TResult? Function( WsServerMessage_Offer value)?  offer,TResult? Function( WsServerMessage_Answer value)?  answer,TResult? Function( WsServerMessage_Candidate value)?  candidate,TResult? Function( WsServerMessage_RelayText value)?  relayText,TResult? Function( WsServerMessage_Error value)?  error,TResult? Function( WsServerMessage_ConfigChanged value)?  configChanged,TResult? Function( WsServerMessage_DeviceRequest value)?  deviceRequest,TResult? Function( WsServerMessage_DeviceChanged value)?  deviceChanged,TResult? Function( WsServerMessage_DeviceRevoked value)?  deviceRevoked,TResult? Function( WsServerMessage_ControlHello value)?  controlHello,}){
 final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
@@ -604,9 +616,15 @@ return join(_that);case WsServerMessage_Update() when update != null:
 return update(_that);case WsServerMessage_Left() when left != null:
 return left(_that);case WsServerMessage_Offer() when offer != null:
 return offer(_that);case WsServerMessage_Answer() when answer != null:
-return answer(_that);case WsServerMessage_RelayText() when relayText != null:
+return answer(_that);case WsServerMessage_Candidate() when candidate != null:
+return candidate(_that);case WsServerMessage_RelayText() when relayText != null:
 return relayText(_that);case WsServerMessage_Error() when error != null:
-return error(_that);case _:
+return error(_that);case WsServerMessage_ConfigChanged() when configChanged != null:
+return configChanged(_that);case WsServerMessage_DeviceRequest() when deviceRequest != null:
+return deviceRequest(_that);case WsServerMessage_DeviceChanged() when deviceChanged != null:
+return deviceChanged(_that);case WsServerMessage_DeviceRevoked() when deviceRevoked != null:
+return deviceRevoked(_that);case WsServerMessage_ControlHello() when controlHello != null:
+return controlHello(_that);case _:
   return null;
 
 }
@@ -623,7 +641,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult Function( ClientInfo peer)?  join,TResult Function( ClientInfo peer)?  update,TResult Function( UuidValue peerId)?  left,TResult Function( WsServerSdpMessage field0)?  offer,TResult Function( WsServerSdpMessage field0)?  answer,TResult Function( WsServerRelayTextMessage field0)?  relayText,TResult Function( int code)?  error,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult Function( ClientInfo peer)?  join,TResult Function( ClientInfo peer)?  update,TResult Function( UuidValue peerId)?  left,TResult Function( WsServerSdpMessage field0)?  offer,TResult Function( WsServerSdpMessage field0)?  answer,TResult Function( WsServerIceCandidateMessage field0)?  candidate,TResult Function( WsServerRelayTextMessage field0)?  relayText,TResult Function( int code)?  error,TResult Function( PlatformInt64 revision)?  configChanged,TResult Function( String requestId,  String deviceId,  String name,  String platform,  String code,  PlatformInt64 expiresAt)?  deviceRequest,TResult Function( String deviceId,  String status,  String? role)?  deviceChanged,TResult Function( String deviceId)?  deviceRevoked,TResult Function( String serverId,  PlatformInt64 revision)?  controlHello,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
 return hello(_that.client,_that.peers);case WsServerMessage_Join() when join != null:
@@ -631,9 +649,15 @@ return join(_that.peer);case WsServerMessage_Update() when update != null:
 return update(_that.peer);case WsServerMessage_Left() when left != null:
 return left(_that.peerId);case WsServerMessage_Offer() when offer != null:
 return offer(_that.field0);case WsServerMessage_Answer() when answer != null:
-return answer(_that.field0);case WsServerMessage_RelayText() when relayText != null:
+return answer(_that.field0);case WsServerMessage_Candidate() when candidate != null:
+return candidate(_that.field0);case WsServerMessage_RelayText() when relayText != null:
 return relayText(_that.field0);case WsServerMessage_Error() when error != null:
-return error(_that.code);case _:
+return error(_that.code);case WsServerMessage_ConfigChanged() when configChanged != null:
+return configChanged(_that.revision);case WsServerMessage_DeviceRequest() when deviceRequest != null:
+return deviceRequest(_that.requestId,_that.deviceId,_that.name,_that.platform,_that.code,_that.expiresAt);case WsServerMessage_DeviceChanged() when deviceChanged != null:
+return deviceChanged(_that.deviceId,_that.status,_that.role);case WsServerMessage_DeviceRevoked() when deviceRevoked != null:
+return deviceRevoked(_that.deviceId);case WsServerMessage_ControlHello() when controlHello != null:
+return controlHello(_that.serverId,_that.revision);case _:
   return orElse();
 
 }
@@ -651,7 +675,7 @@ return error(_that.code);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ClientInfo client,  List<ClientInfo> peers)  hello,required TResult Function( ClientInfo peer)  join,required TResult Function( ClientInfo peer)  update,required TResult Function( UuidValue peerId)  left,required TResult Function( WsServerSdpMessage field0)  offer,required TResult Function( WsServerSdpMessage field0)  answer,required TResult Function( WsServerRelayTextMessage field0)  relayText,required TResult Function( int code)  error,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ClientInfo client,  List<ClientInfo> peers)  hello,required TResult Function( ClientInfo peer)  join,required TResult Function( ClientInfo peer)  update,required TResult Function( UuidValue peerId)  left,required TResult Function( WsServerSdpMessage field0)  offer,required TResult Function( WsServerSdpMessage field0)  answer,required TResult Function( WsServerIceCandidateMessage field0)  candidate,required TResult Function( WsServerRelayTextMessage field0)  relayText,required TResult Function( int code)  error,required TResult Function( PlatformInt64 revision)  configChanged,required TResult Function( String requestId,  String deviceId,  String name,  String platform,  String code,  PlatformInt64 expiresAt)  deviceRequest,required TResult Function( String deviceId,  String status,  String? role)  deviceChanged,required TResult Function( String deviceId)  deviceRevoked,required TResult Function( String serverId,  PlatformInt64 revision)  controlHello,}) {final _that = this;
 switch (_that) {
 case WsServerMessage_Hello():
 return hello(_that.client,_that.peers);case WsServerMessage_Join():
@@ -659,9 +683,15 @@ return join(_that.peer);case WsServerMessage_Update():
 return update(_that.peer);case WsServerMessage_Left():
 return left(_that.peerId);case WsServerMessage_Offer():
 return offer(_that.field0);case WsServerMessage_Answer():
-return answer(_that.field0);case WsServerMessage_RelayText():
+return answer(_that.field0);case WsServerMessage_Candidate():
+return candidate(_that.field0);case WsServerMessage_RelayText():
 return relayText(_that.field0);case WsServerMessage_Error():
-return error(_that.code);}
+return error(_that.code);case WsServerMessage_ConfigChanged():
+return configChanged(_that.revision);case WsServerMessage_DeviceRequest():
+return deviceRequest(_that.requestId,_that.deviceId,_that.name,_that.platform,_that.code,_that.expiresAt);case WsServerMessage_DeviceChanged():
+return deviceChanged(_that.deviceId,_that.status,_that.role);case WsServerMessage_DeviceRevoked():
+return deviceRevoked(_that.deviceId);case WsServerMessage_ControlHello():
+return controlHello(_that.serverId,_that.revision);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -675,7 +705,7 @@ return error(_that.code);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult? Function( ClientInfo peer)?  join,TResult? Function( ClientInfo peer)?  update,TResult? Function( UuidValue peerId)?  left,TResult? Function( WsServerSdpMessage field0)?  offer,TResult? Function( WsServerSdpMessage field0)?  answer,TResult? Function( WsServerRelayTextMessage field0)?  relayText,TResult? Function( int code)?  error,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ClientInfo client,  List<ClientInfo> peers)?  hello,TResult? Function( ClientInfo peer)?  join,TResult? Function( ClientInfo peer)?  update,TResult? Function( UuidValue peerId)?  left,TResult? Function( WsServerSdpMessage field0)?  offer,TResult? Function( WsServerSdpMessage field0)?  answer,TResult? Function( WsServerIceCandidateMessage field0)?  candidate,TResult? Function( WsServerRelayTextMessage field0)?  relayText,TResult? Function( int code)?  error,TResult? Function( PlatformInt64 revision)?  configChanged,TResult? Function( String requestId,  String deviceId,  String name,  String platform,  String code,  PlatformInt64 expiresAt)?  deviceRequest,TResult? Function( String deviceId,  String status,  String? role)?  deviceChanged,TResult? Function( String deviceId)?  deviceRevoked,TResult? Function( String serverId,  PlatformInt64 revision)?  controlHello,}) {final _that = this;
 switch (_that) {
 case WsServerMessage_Hello() when hello != null:
 return hello(_that.client,_that.peers);case WsServerMessage_Join() when join != null:
@@ -683,9 +713,15 @@ return join(_that.peer);case WsServerMessage_Update() when update != null:
 return update(_that.peer);case WsServerMessage_Left() when left != null:
 return left(_that.peerId);case WsServerMessage_Offer() when offer != null:
 return offer(_that.field0);case WsServerMessage_Answer() when answer != null:
-return answer(_that.field0);case WsServerMessage_RelayText() when relayText != null:
+return answer(_that.field0);case WsServerMessage_Candidate() when candidate != null:
+return candidate(_that.field0);case WsServerMessage_RelayText() when relayText != null:
 return relayText(_that.field0);case WsServerMessage_Error() when error != null:
-return error(_that.code);case _:
+return error(_that.code);case WsServerMessage_ConfigChanged() when configChanged != null:
+return configChanged(_that.revision);case WsServerMessage_DeviceRequest() when deviceRequest != null:
+return deviceRequest(_that.requestId,_that.deviceId,_that.name,_that.platform,_that.code,_that.expiresAt);case WsServerMessage_DeviceChanged() when deviceChanged != null:
+return deviceChanged(_that.deviceId,_that.status,_that.role);case WsServerMessage_DeviceRevoked() when deviceRevoked != null:
+return deviceRevoked(_that.deviceId);case WsServerMessage_ControlHello() when controlHello != null:
+return controlHello(_that.serverId,_that.revision);case _:
   return null;
 
 }
@@ -698,7 +734,7 @@ return error(_that.code);case _:
 
 class WsServerMessage_Hello extends WsServerMessage {
   const WsServerMessage_Hello({required this.client, required final  List<ClientInfo> peers}): _peers = peers,super._();
-  
+
 
  final  ClientInfo client;
  final  List<ClientInfo> _peers;
@@ -772,7 +808,7 @@ as List<ClientInfo>,
 
 class WsServerMessage_Join extends WsServerMessage {
   const WsServerMessage_Join({required this.peer}): super._();
-  
+
 
  final  ClientInfo peer;
 
@@ -838,7 +874,7 @@ as ClientInfo,
 
 class WsServerMessage_Update extends WsServerMessage {
   const WsServerMessage_Update({required this.peer}): super._();
-  
+
 
  final  ClientInfo peer;
 
@@ -904,7 +940,7 @@ as ClientInfo,
 
 class WsServerMessage_Left extends WsServerMessage {
   const WsServerMessage_Left({required this.peerId}): super._();
-  
+
 
  final  UuidValue peerId;
 
@@ -970,7 +1006,7 @@ as UuidValue,
 
 class WsServerMessage_Offer extends WsServerMessage {
   const WsServerMessage_Offer(this.field0): super._();
-  
+
 
  final  WsServerSdpMessage field0;
 
@@ -1036,7 +1072,7 @@ as WsServerSdpMessage,
 
 class WsServerMessage_Answer extends WsServerMessage {
   const WsServerMessage_Answer(this.field0): super._();
-  
+
 
  final  WsServerSdpMessage field0;
 
@@ -1100,9 +1136,75 @@ as WsServerSdpMessage,
 /// @nodoc
 
 
+class WsServerMessage_Candidate extends WsServerMessage {
+  const WsServerMessage_Candidate(this.field0): super._();
+
+
+ final  WsServerIceCandidateMessage field0;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WsServerMessage_CandidateCopyWith<WsServerMessage_Candidate> get copyWith => _$WsServerMessage_CandidateCopyWithImpl<WsServerMessage_Candidate>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is WsServerMessage_Candidate&&(identical(other.field0, field0) || other.field0 == field0));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,field0);
+
+@override
+String toString() {
+  return 'WsServerMessage.candidate(field0: $field0)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WsServerMessage_CandidateCopyWith<$Res> implements $WsServerMessageCopyWith<$Res> {
+  factory $WsServerMessage_CandidateCopyWith(WsServerMessage_Candidate value, $Res Function(WsServerMessage_Candidate) _then) = _$WsServerMessage_CandidateCopyWithImpl;
+@useResult
+$Res call({
+ WsServerIceCandidateMessage field0
+});
+
+
+
+
+}
+/// @nodoc
+class _$WsServerMessage_CandidateCopyWithImpl<$Res>
+    implements $WsServerMessage_CandidateCopyWith<$Res> {
+  _$WsServerMessage_CandidateCopyWithImpl(this._self, this._then);
+
+  final WsServerMessage_Candidate _self;
+  final $Res Function(WsServerMessage_Candidate) _then;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+  return _then(WsServerMessage_Candidate(
+null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as WsServerIceCandidateMessage,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
 class WsServerMessage_RelayText extends WsServerMessage {
   const WsServerMessage_RelayText(this.field0): super._();
-  
+
 
  final  WsServerRelayTextMessage field0;
 
@@ -1168,7 +1270,7 @@ as WsServerRelayTextMessage,
 
 class WsServerMessage_Error extends WsServerMessage {
   const WsServerMessage_Error({required this.code}): super._();
-  
+
 
  final  int code;
 
@@ -1223,6 +1325,352 @@ class _$WsServerMessage_ErrorCopyWithImpl<$Res>
   return _then(WsServerMessage_Error(
 code: null == code ? _self.code : code // ignore: cast_nullable_to_non_nullable
 as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class WsServerMessage_ConfigChanged extends WsServerMessage {
+  const WsServerMessage_ConfigChanged({required this.revision}): super._();
+
+
+ final  PlatformInt64 revision;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WsServerMessage_ConfigChangedCopyWith<WsServerMessage_ConfigChanged> get copyWith => _$WsServerMessage_ConfigChangedCopyWithImpl<WsServerMessage_ConfigChanged>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is WsServerMessage_ConfigChanged&&(identical(other.revision, revision) || other.revision == revision));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,revision);
+
+@override
+String toString() {
+  return 'WsServerMessage.configChanged(revision: $revision)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WsServerMessage_ConfigChangedCopyWith<$Res> implements $WsServerMessageCopyWith<$Res> {
+  factory $WsServerMessage_ConfigChangedCopyWith(WsServerMessage_ConfigChanged value, $Res Function(WsServerMessage_ConfigChanged) _then) = _$WsServerMessage_ConfigChangedCopyWithImpl;
+@useResult
+$Res call({
+ PlatformInt64 revision
+});
+
+
+
+
+}
+/// @nodoc
+class _$WsServerMessage_ConfigChangedCopyWithImpl<$Res>
+    implements $WsServerMessage_ConfigChangedCopyWith<$Res> {
+  _$WsServerMessage_ConfigChangedCopyWithImpl(this._self, this._then);
+
+  final WsServerMessage_ConfigChanged _self;
+  final $Res Function(WsServerMessage_ConfigChanged) _then;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? revision = null,}) {
+  return _then(WsServerMessage_ConfigChanged(
+revision: null == revision ? _self.revision : revision // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class WsServerMessage_DeviceRequest extends WsServerMessage {
+  const WsServerMessage_DeviceRequest({required this.requestId, required this.deviceId, required this.name, required this.platform, required this.code, required this.expiresAt}): super._();
+
+
+ final  String requestId;
+ final  String deviceId;
+ final  String name;
+ final  String platform;
+ final  String code;
+ final  PlatformInt64 expiresAt;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WsServerMessage_DeviceRequestCopyWith<WsServerMessage_DeviceRequest> get copyWith => _$WsServerMessage_DeviceRequestCopyWithImpl<WsServerMessage_DeviceRequest>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is WsServerMessage_DeviceRequest&&(identical(other.requestId, requestId) || other.requestId == requestId)&&(identical(other.deviceId, deviceId) || other.deviceId == deviceId)&&(identical(other.name, name) || other.name == name)&&(identical(other.platform, platform) || other.platform == platform)&&(identical(other.code, code) || other.code == code)&&(identical(other.expiresAt, expiresAt) || other.expiresAt == expiresAt));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,requestId,deviceId,name,platform,code,expiresAt);
+
+@override
+String toString() {
+  return 'WsServerMessage.deviceRequest(requestId: $requestId, deviceId: $deviceId, name: $name, platform: $platform, code: $code, expiresAt: $expiresAt)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WsServerMessage_DeviceRequestCopyWith<$Res> implements $WsServerMessageCopyWith<$Res> {
+  factory $WsServerMessage_DeviceRequestCopyWith(WsServerMessage_DeviceRequest value, $Res Function(WsServerMessage_DeviceRequest) _then) = _$WsServerMessage_DeviceRequestCopyWithImpl;
+@useResult
+$Res call({
+ String requestId, String deviceId, String name, String platform, String code, PlatformInt64 expiresAt
+});
+
+
+
+
+}
+/// @nodoc
+class _$WsServerMessage_DeviceRequestCopyWithImpl<$Res>
+    implements $WsServerMessage_DeviceRequestCopyWith<$Res> {
+  _$WsServerMessage_DeviceRequestCopyWithImpl(this._self, this._then);
+
+  final WsServerMessage_DeviceRequest _self;
+  final $Res Function(WsServerMessage_DeviceRequest) _then;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? requestId = null,Object? deviceId = null,Object? name = null,Object? platform = null,Object? code = null,Object? expiresAt = null,}) {
+  return _then(WsServerMessage_DeviceRequest(
+requestId: null == requestId ? _self.requestId : requestId // ignore: cast_nullable_to_non_nullable
+as String,deviceId: null == deviceId ? _self.deviceId : deviceId // ignore: cast_nullable_to_non_nullable
+as String,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
+as String,platform: null == platform ? _self.platform : platform // ignore: cast_nullable_to_non_nullable
+as String,code: null == code ? _self.code : code // ignore: cast_nullable_to_non_nullable
+as String,expiresAt: null == expiresAt ? _self.expiresAt : expiresAt // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class WsServerMessage_DeviceChanged extends WsServerMessage {
+  const WsServerMessage_DeviceChanged({required this.deviceId, required this.status, this.role}): super._();
+
+
+ final  String deviceId;
+ final  String status;
+ final  String? role;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WsServerMessage_DeviceChangedCopyWith<WsServerMessage_DeviceChanged> get copyWith => _$WsServerMessage_DeviceChangedCopyWithImpl<WsServerMessage_DeviceChanged>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is WsServerMessage_DeviceChanged&&(identical(other.deviceId, deviceId) || other.deviceId == deviceId)&&(identical(other.status, status) || other.status == status)&&(identical(other.role, role) || other.role == role));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,deviceId,status,role);
+
+@override
+String toString() {
+  return 'WsServerMessage.deviceChanged(deviceId: $deviceId, status: $status, role: $role)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WsServerMessage_DeviceChangedCopyWith<$Res> implements $WsServerMessageCopyWith<$Res> {
+  factory $WsServerMessage_DeviceChangedCopyWith(WsServerMessage_DeviceChanged value, $Res Function(WsServerMessage_DeviceChanged) _then) = _$WsServerMessage_DeviceChangedCopyWithImpl;
+@useResult
+$Res call({
+ String deviceId, String status, String? role
+});
+
+
+
+
+}
+/// @nodoc
+class _$WsServerMessage_DeviceChangedCopyWithImpl<$Res>
+    implements $WsServerMessage_DeviceChangedCopyWith<$Res> {
+  _$WsServerMessage_DeviceChangedCopyWithImpl(this._self, this._then);
+
+  final WsServerMessage_DeviceChanged _self;
+  final $Res Function(WsServerMessage_DeviceChanged) _then;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? deviceId = null,Object? status = null,Object? role = freezed,}) {
+  return _then(WsServerMessage_DeviceChanged(
+deviceId: null == deviceId ? _self.deviceId : deviceId // ignore: cast_nullable_to_non_nullable
+as String,status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
+as String,role: freezed == role ? _self.role : role // ignore: cast_nullable_to_non_nullable
+as String?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class WsServerMessage_DeviceRevoked extends WsServerMessage {
+  const WsServerMessage_DeviceRevoked({required this.deviceId}): super._();
+
+
+ final  String deviceId;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WsServerMessage_DeviceRevokedCopyWith<WsServerMessage_DeviceRevoked> get copyWith => _$WsServerMessage_DeviceRevokedCopyWithImpl<WsServerMessage_DeviceRevoked>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is WsServerMessage_DeviceRevoked&&(identical(other.deviceId, deviceId) || other.deviceId == deviceId));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,deviceId);
+
+@override
+String toString() {
+  return 'WsServerMessage.deviceRevoked(deviceId: $deviceId)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WsServerMessage_DeviceRevokedCopyWith<$Res> implements $WsServerMessageCopyWith<$Res> {
+  factory $WsServerMessage_DeviceRevokedCopyWith(WsServerMessage_DeviceRevoked value, $Res Function(WsServerMessage_DeviceRevoked) _then) = _$WsServerMessage_DeviceRevokedCopyWithImpl;
+@useResult
+$Res call({
+ String deviceId
+});
+
+
+
+
+}
+/// @nodoc
+class _$WsServerMessage_DeviceRevokedCopyWithImpl<$Res>
+    implements $WsServerMessage_DeviceRevokedCopyWith<$Res> {
+  _$WsServerMessage_DeviceRevokedCopyWithImpl(this._self, this._then);
+
+  final WsServerMessage_DeviceRevoked _self;
+  final $Res Function(WsServerMessage_DeviceRevoked) _then;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? deviceId = null,}) {
+  return _then(WsServerMessage_DeviceRevoked(
+deviceId: null == deviceId ? _self.deviceId : deviceId // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class WsServerMessage_ControlHello extends WsServerMessage {
+  const WsServerMessage_ControlHello({required this.serverId, required this.revision}): super._();
+
+
+ final  String serverId;
+ final  PlatformInt64 revision;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$WsServerMessage_ControlHelloCopyWith<WsServerMessage_ControlHello> get copyWith => _$WsServerMessage_ControlHelloCopyWithImpl<WsServerMessage_ControlHello>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is WsServerMessage_ControlHello&&(identical(other.serverId, serverId) || other.serverId == serverId)&&(identical(other.revision, revision) || other.revision == revision));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,serverId,revision);
+
+@override
+String toString() {
+  return 'WsServerMessage.controlHello(serverId: $serverId, revision: $revision)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $WsServerMessage_ControlHelloCopyWith<$Res> implements $WsServerMessageCopyWith<$Res> {
+  factory $WsServerMessage_ControlHelloCopyWith(WsServerMessage_ControlHello value, $Res Function(WsServerMessage_ControlHello) _then) = _$WsServerMessage_ControlHelloCopyWithImpl;
+@useResult
+$Res call({
+ String serverId, PlatformInt64 revision
+});
+
+
+
+
+}
+/// @nodoc
+class _$WsServerMessage_ControlHelloCopyWithImpl<$Res>
+    implements $WsServerMessage_ControlHelloCopyWith<$Res> {
+  _$WsServerMessage_ControlHelloCopyWithImpl(this._self, this._then);
+
+  final WsServerMessage_ControlHello _self;
+  final $Res Function(WsServerMessage_ControlHello) _then;
+
+/// Create a copy of WsServerMessage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? serverId = null,Object? revision = null,}) {
+  return _then(WsServerMessage_ControlHello(
+serverId: null == serverId ? _self.serverId : serverId // ignore: cast_nullable_to_non_nullable
+as String,revision: null == revision ? _self.revision : revision // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,
   ));
 }
 

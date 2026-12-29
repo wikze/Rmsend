@@ -22,9 +22,18 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
-    <!-- localsend: keep the app process alive while files are being received.
-         FOREGROUND_SERVICE and POST_NOTIFICATIONS come from the flutter_foreground_task manifest. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Background receive: an ongoing connectedDevice foreground service keeps the
+         WAN signaling socket alive. This is not a dataSync service (Android 15+
+         limits dataSync to 6 hours per day) and is never auto-started on boot. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Android 16+ Live Updates / HyperOS Super Island promoted ongoing notifications. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!-- Android TV -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -83,6 +92,11 @@
             android:name=".CopyTextReceiver"
             android:exported="false" />
 
+        <!-- Direct Accept / Decline actions from incoming transfer live notifications. -->
+        <receiver
+            android:name=".TransferActionReceiver"
+            android:exported="false" />
+
         <!-- Translucent trampoline activity to read clipboard for Quick Tile / persistent notification push. -->
         <activity
             android:name=".ClipboardCaptureActivity"
@@ -126,12 +140,21 @@
             </intent-filter>
         </service>
 
-        <!-- Foreground service showing the receive progress.
-             Warning: the name is defined by flutter_foreground_task and must not be changed. -->
+        <!-- Shared foreground service: background receive standby + receive/send
+             progress. Warning: the name is defined by flutter_foreground_task
+             and must not be changed. Do not add android:stopWithTask="true". -->
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
-            android:foregroundServiceType="dataSync"
+            android:foregroundServiceType="connectedDevice"
             android:exported="false" />
+
+        <!-- Monochrome notification small icon for flutter_foreground_task.
+             The launcher adaptive icon has a square background and looks wrong
+             in status bar / HyperOS Super Island; use the transparent white
+             quick-tile silhouette instead. -->
+        <meta-data
+            android:name="org.rmsend.rmsend_app.background_receive_icon"
+            android:resource="@mipmap/ic_launcher_quicktile_foreground" />
 
         <!-- Shizuku binder provider for optional Android background clipboard sync. -->
         <provider

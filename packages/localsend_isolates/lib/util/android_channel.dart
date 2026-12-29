@@ -77,11 +77,19 @@ class CreatedFileAndroid {
   /// The URI of the created document. Android may rename the file on collisions.
   final String uri;
 
+  /// The name the provider assigned, which may contain a collision suffix that
+  /// differs from the requested file name.
+  final String displayName;
+
   /// An owned writable Linux file descriptor. It stays open after this call and
   /// must be closed by the native consumer it is passed to.
   final int fileDescriptor;
 
-  CreatedFileAndroid({required this.uri, required this.fileDescriptor});
+  CreatedFileAndroid({
+    required this.uri,
+    required this.displayName,
+    required this.fileDescriptor,
+  });
 }
 
 /// Creates a new file inside a SAF directory (a tree or document URI)
@@ -99,6 +107,7 @@ Future<CreatedFileAndroid> createFileAndroid({
   }
   return CreatedFileAndroid(
     uri: result['uri'] as String,
+    displayName: (result['displayName'] as String?) ?? fileName,
     fileDescriptor: result['fd'] as int,
   );
 }
@@ -116,4 +125,14 @@ Future<int> openFileForWritingAndroid({required String uri}) async {
     throw StateError('Android returned no file descriptor for $uri');
   }
   return fileDescriptor;
+}
+
+/// Deletes a document previously created through [createFileAndroid].
+///
+/// Returns false when the provider reports that the document was already gone.
+Future<bool> deleteContentUriAndroid({required String uri}) async {
+  final deleted = await _methodChannel.invokeMethod<bool>('deleteContentUri', {
+    'uri': uri,
+  });
+  return deleted ?? false;
 }

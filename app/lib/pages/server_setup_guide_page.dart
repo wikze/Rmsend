@@ -8,10 +8,6 @@ import 'package:refena_flutter/refena_flutter.dart';
 
 enum _GuideTab { manual, freeTurn, aiPrompt }
 
-enum _ProxyMode { cloudflareTunnel, nginxTls }
-
-enum _DeployMode { dockerCompose, systemdSource }
-
 /// Self-hosting manual configuration guide and customizable AI deployment prompt generator.
 /// Contains strictly generic placeholders — never personal hosts, IPs, tokens, or secrets.
 class ServerSetupGuidePage extends StatefulWidget {
@@ -23,10 +19,7 @@ class ServerSetupGuidePage extends StatefulWidget {
 
 class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
   _GuideTab _tab = _GuideTab.manual;
-  _ProxyMode _proxyMode = _ProxyMode.cloudflareTunnel;
-  _DeployMode _deployMode = _DeployMode.dockerCompose;
-  bool _includeCoturn = true;
-  bool _strictAuth = true;
+  bool _includeAdvancedPrompt = true;
   final _domainController = TextEditingController();
   final _ipController = TextEditingController();
 
@@ -37,16 +30,6 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
     super.dispose();
   }
 
-  String get _effectiveDomain {
-    final text = _domainController.text.trim();
-    return text.isEmpty ? 'rmsend.example.com' : text;
-  }
-
-  String get _effectiveIp {
-    final text = _ipController.text.trim();
-    return text.isEmpty ? '<你的服务器公网IP>' : text;
-  }
-
   Future<void> _copy(String text, String tip) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (mounted) {
@@ -55,102 +38,73 @@ class _ServerSetupGuidePageState extends State<ServerSetupGuidePage> {
   }
 
   String _buildAiPrompt() {
-    final domain = _effectiveDomain;
-    final ip = _effectiveIp;
-    final proxyDesc = _proxyMode == _ProxyMode.cloudflareTunnel
-        ? 'Cloudflare Tunnel（免备案，推荐国内云服务器）：在 Zero Trust 中将 `https://$domain` 反向代理到 `http://127.0.0.1:<信令端口>`。'
-              '客户端已内置 25 秒心跳适配 Tunnel 100 秒超时；${_includeCoturn ? '注意 Cloudflare Tunnel 不代理 UDP，因此 coturn STUN/TURN 必须直连公网 IP `$ip:3478`。' : '未启用 coturn 时无需放行 UDP 中继端口。'}'
-        : 'Nginx / Caddy（适用于有备案或海外服务器）：配置 `$domain` 的 HTTPS/WSS 证书并反向代理 WebSocket 到 `http://127.0.0.1:<信令端口>`，'
-              '必须包含 `proxy_http_version 1.1`、`Upgrade`、`Connection "upgrade"`、`X-Forwarded-For`、`proxy_read_timeout 360s`，'
-              '并原样透传 `Authorization` 与 `X-Channel-Auth` 请求头。';
+    final domainInput = _domainController.text.trim();
+    final ipInput = _ipController.text.trim();
+    final envPrefix = domainInput.isNotEmpty ? 'RMSEND_DOMAIN="$domainInput"' : 'RMSEND_PUBLIC_IP="${ipInput.isNotEmpty ? ipInput : '<你的服务器公网IP>'}"';
+    final tlsSummary = domainInput.isNotEmpty
+        ? "域名 `$domainInput`：Nginx 监听 TCP `3443`（可用 `RMSEND_TLS_PORT=443` 改为 443），Let's Encrypt `shortlived` 域名证书，反代到本机后端端口。"
+        : "纯 IP `${ipInput.isNotEmpty ? ipInput : '<你的服务器公网IP>'}`：Nginx 监听 TCP `3443`，Let's Encrypt IP 地址证书（`shortlived` profile，SAN 为 IP），反代到本机后端端口。";
 
-    final deployDesc = _deployMode == _DeployMode.dockerCompose
-        ? '使用仓库 `server/deploy/docker-compose.yml`、`.env.example`${_includeCoturn ? ' 与 `turnserver.conf.example`' : ''} 完成容器化部署：'
-              '默认直接拉取预构建镜像 `ghcr.io/wikze/rmsend-server:latest`（避免 1C1G 小内存服务器本地编译 Rust 导致 OOM）；'
-              '仅当服务器为 ARM64/非 amd64 架构或拉取失败时，再取消 `build:` 注释从源码构建。'
-              '${_includeCoturn ? '' : '（本次不部署 coturn，请只启动 `rmsend-server` 服务。）'}'
-        : '优先从 `https://github.com/wikze/Rmsend/releases/latest` 下载预编译二进制 `rmsend-server-linux-x64` 与 `SHA256SUMS.txt`，'
-              '校验 SHA-256 通过后再放入 `/opt/rmsend/rmsend-server` 并配置 `systemd` 服务（`MemoryMax=256M`、`Restart=always`、`EnvironmentFile=/opt/rmsend/.env`）。'
-              '${_includeCoturn ? '同时安装并配置系统 `coturn` 服务。' : '本次无需安装 `coturn`。'}';
-
-    final authSection = _strictAuth
-        ? '- `REQUIRE_CHANNEL_PASSWORD=true`（强制所有命名频道设置密码）\n'
-              '- `SERVER_ACCESS_TOKEN=<用 openssl rand -hex 16 生成 32 位随机令牌>`（防止陌生人占用你的信令服务）\n'
-              '- 备注：新版客户端通过 `X-Channel-Auth` / `Authorization: Bearer` 请求头传鉴权令牌（不暴露在 URL 日志中），服务端仍兼容旧参数'
-        : '- `REQUIRE_CHANNEL_PASSWORD=false`（允许朋友自由建无密码频道，如不需要请告知我改为 true）\n'
-              '- `SERVER_ACCESS_TOKEN=`（留空；如需限制建房权限可改为随机 32 位令牌）';
-
-    final coturnSection = _includeCoturn
+    final advancedSection = _includeAdvancedPrompt
         ? '''
-安装并配置 `coturn`（P2P 打洞失败时兜底中继）
-- `listening-port=3478`、`min-port=49152`、`max-port=49352`
-- 若云服务器是 NAT 内网网卡架构（常见于阿里云/腾讯云/AWS），请设为 `external-ip=$ip/<服务器内网IP>`；否则设为 `external-ip=$ip`
-- `lt-cred-mech`、`realm=turn.$domain`
-- 用户名设为 `rmsend`，用 `openssl rand -base64 18` 生成高强度随机密码
-- 添加完整防 SSRF 的 `denied-peer-ip` 规则（禁止转发到 `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`::1`、`fc00::/7`、`fe80::/10`）'''
-        : '''
-跳过 `coturn` 部署
-- 本次仅部署轻量信令与端到端加密聊天服务，客户端将使用公共 STUN（如 `stun:stun.miwifi.com:3478`）尝试 P2P 直连，无需开放 UDP 3478 与 49152-49352。''';
-
-    final firewallCheck = _includeCoturn
-        ? 'TCP/UDP `3478` 与 UDP `49152-49352`${_proxyMode == _ProxyMode.nginxTls ? '，以及直连反代所需的 TCP `443`' : ''}'
-        : (_proxyMode == _ProxyMode.nginxTls ? 'TCP `443`（无需开放 3000、3478、49152-49352）' : '无需额外放行入方向端口（Cloudflare Tunnel 为出站连接）');
-
-    final coturnVerify = _includeCoturn
-        ? '4. 确认 `3478` TCP/UDP 已在监听（`ss -tulnp | grep 3478`），并提醒我在云厂商安全组/防火墙放行入方向：$firewallCheck。'
-        : '4. 确认无需开放额外入方向端口或仅放行 $firewallCheck。';
-
-    final clientCoturnBlock = _includeCoturn
-        ? '- STUN：`stun:$ip:3478`\n'
-              '- TURN：`turn:$ip:3478`（用户名 `rmsend` + 刚生成的随机密码）\n'
-        : '- STUN：保留客户端默认公共 STUN 即可（未部署 coturn，TURN 留空）\n';
-
-    final updateCmd = _deployMode == _DeployMode.dockerCompose
-        ? '`cd <deploy目录> && docker compose pull rmsend-server && docker compose up -d`'
-        : '从最新 Release 下载 `rmsend-server-linux-x64` 校验 SHA-256 后替换并 `systemctl restart rmsend-server`';
+- Cloudflare Tunnel（仅用户明确要求免备案域名入口时）：先把后端部署好（`RMSEND_SKIP_TLS=1` 仅用于本机调试或 Tunnel 回源），再在 Zero Trust 中将 `https://<域名>` 指向 `http://127.0.0.1:<后端端口>`；注意 Tunnel 不代理 UDP，且经 Tunnel 转发大流量较慢，不作为大文件直传主入口。
+- Docker Compose（仅在用户明确要求容器化时）：参考仓库 `server/deploy/docker-compose.yml` 与 `.env.example`，镜像 `ghcr.io/wikze/rmsend-server:latest`；Docker 路径不自动获得新版认领/控制面部署输出，需手动配置 `RMSEND_DATA_DIR`、`RMSEND_MASTER_KEY` 卷挂载与 Nginx TLS。
+- 手动 cargo 构建（仅无预编译二进制且允许本机编译时）：在仓库根目录执行 `cargo build --release -p server`（小内存机器加 `CARGO_BUILD_JOBS=1`），把 `target/release/server` 命名为 `rmsend-server` 后用 `RMSEND_BINARY=/path/rmsend-server sh install.sh install` 交给脚本托管，不要手写 systemd 配置替代脚本。'''
+        : '- 除非我另行要求，否则不要改用 Cloudflare Tunnel、Docker 或手动 cargo 源码部署。';
 
     return '''
-请帮我在一台 Linux 云服务器上部署 Rmsend 自建信令服务${_includeCoturn ? '与 coturn 中继' : ''}，并严格保证不影响服务器上已有业务。
+请帮我在一台 Linux 云服务器上部署 Rmsend 服务端（含设备认领与配置同步控制面），使用仓库官方一键脚本 `server/install.sh`，严格不影响服务器上已有的其他业务。
 
-### 基础参数（如与实际环境不同，请先向我确认）
-- 信令域名：$domain
-- 服务器公网 IP：$ip
+### 目标与默认推荐基线（与当前生产一致）
+- 生产基线：**Nginx 终结 TLS（TCP `3443`）+ Let's Encrypt `shortlived` 证书 + 反代本机 `rmsend-server`**，不使用 Cloudflare Tunnel 作为主数据面，也不默认用 Docker。
+- 本次证书与入口参数：$tlsSummary
+- 脚本自动完成：挑选空闲后端端口（默认从 3000 起）、生成并沿用 `RMSEND_MASTER_KEY`（写入 `/opt/rmsend/.env`，权限 600）、配置 `systemd`（`MemoryMax=256M`、`StateDirectory=rmsend`）、用 acme.sh 签发/复用证书到 `/etc/rmsend/tls/`、写入独立的 `/etc/nginx/conf.d/rmsend-tls.conf`（不会覆盖其他 `.conf` 文件）、启动自检并打印一次性导入串。
 - 仓库地址：https://github.com/wikze/Rmsend
-- HTTPS / WSS 方案：$proxyDesc
-- 部署方式：$deployDesc
 
-### 步骤 1：环境预检（严禁破坏已有服务）
-- 检查系统版本、CPU 架构（`uname -m`）、可用内存/磁盘、`docker` / `nginx` / `caddy` / `cloudflared` / `coturn` 运行状态。
-- 检查端口占用（`3000`${_includeCoturn ? '、`3478`' : ''}${_proxyMode == _ProxyMode.nginxTls ? '、`443`' : ''}）。若 `3000` 已被占用，请自动改用空闲本地端口（如 `127.0.0.1:3001`）并同步修改反代地址。
-- 不要停止、重启或覆盖任何与 Rmsend 无关的现有服务。
+### 步骤 1：预检（只读，不改其他业务）
+1. 确认是 Linux + systemd（`ps -p 1 -o comm=` 输出 `systemd`）且架构为 `x86_64` 或 `aarch64`（`uname -m`）。
+2. 确认 `nginx` 已安装或可通过 apt 安装；确认 `curl`、`openssl` 可用。
+3. 确认云安全组/防火墙已放行入方向 TCP `80`（ACME HTTP-01 签发/续期验证）与 TCP `3443`（Rmsend 对外 TLS 入口）。不要关闭或覆盖其他端口的现有 Nginx 配置（例如已有的 443/8443 站点）。
 
-### 步骤 2：启动 `rmsend-server`
-- 仅绑定本地回环（`SERVER_IP=127.0.0.1`、`SERVER_PORT=<信令端口>`，**禁止**直接暴露到公网）。
-- `.env` 关键参数：
-  - `TRUSTED_PROXIES=127.0.0.1,::1`（若反代在 Docker 网桥内请补上对应子网）
-  - `MAX_REQUESTS_PER_IP_PER_HOUR=1000`（连接频率限制）
-  - `MAX_MESSAGES_PER_IP_PER_HOUR=10000`（消息频率限制，避免同 Wi-Fi 多设备聊天/剪贴板误触发 429）
-  - `MAX_OFFLINE_MESSAGES_PER_CHANNEL=30`
-  $authSection
+### 步骤 2：准备 `rmsend-server` 二进制与 `install.sh`
+在服务器上建一个独立目录（如 `/root/rmsend-deploy`），放入两个文件：
+- `rmsend-server`：Linux 服务端二进制（注意：Cargo 编译产物原名是 `server`，必须重命名为 `rmsend-server`）。优先从 `https://github.com/wikze/Rmsend/releases/latest` 下载对应架构（x86_64 / aarch64）的 Linux 二进制并校验 SHA-256（有 `SHA256SUMS` 时用 `sha256sum -c` 或记录哈希后设置 `RMSEND_SHA256`）；若 Release 无对应架构产物，在可信构建机上交叉编译（如 `cargo build --release -p server --target x86_64-unknown-linux-gnu`）后上传 `target/<target>/release/server` 并改名为 `rmsend-server`。
+- `install.sh`：仓库中的 `server/install.sh`（上传后执行 `chmod +x install.sh rmsend-server`）。
+如果二进制就在本地电脑而服务器无法访问 GitHub，直接用 `scp` 把这两个文件上传到服务器 `/root/rmsend-deploy/` 即可，不要在服务器上临时改脚本。
 
-### 步骤 3：$coturnSection
+### 步骤 3：以 root 执行安装
+在服务器上执行（必须 root，可用 sudo）：
+```bash
+cd /root/rmsend-deploy
+$envPrefix sh ./install.sh install
+```
+如需显式指定二进制路径或校验哈希，可加 `RMSEND_BINARY=/path/rmsend-server RMSEND_SHA256=<64位hex>`。
+**之后升级**只需把新二进制放到同目录后运行：
+`RMSEND_BINARY=./rmsend-server sh ./install.sh upgrade`（脚本会先备份二进制、`.env` 与数据库，自检失败自动回滚）。
+如以后域名/证书入口迁移，可用 `sh ./install.sh set-entry-url https://新入口` 更新并同步给在线设备。
 
-### 步骤 4：反代与安全组
-- 按上述 HTTPS/WSS 方案接通 `https://$domain/health` 与 `wss://$domain/v1/ws`。
-- 防火墙/云厂商安全组需放行入方向：$firewallCheck。
-- **安全红线**：不要把 SSH 密码、TURN 密码、服务器访问令牌或频道密码提交到任何 Git 仓库。
+### 步骤 4：自检（你自己验证，不要把敏感文件内容贴出来）
+1. 从 `/opt/rmsend/.env` 只读取 `SERVER_PORT` 这一项的值（例如 `grep '^SERVER_PORT=' /opt/rmsend/.env | cut -d= -f2`），然后执行 `curl -fsS http://127.0.0.1:<SERVER_PORT>/health`，预期输出 `ok`。**禁止**用 `cat` 把 `.env` 全文输出到对话里。
+2. 执行 `curl -fsS https://<脚本输出的服务器地址主机与端口>/.well-known/rmsend`，确认返回 JSON 且包含 `serverId`、`apiVersion`、`claim` 字段，且响应中不包含任何频道列表、密码或密钥。
+3. 如果终端状态是 `待认领`，提醒用户**立刻**在手机上完成首次认领，避免认领窗口长时间开放被他人抢注。
 
-### 步骤 5：端到端验收（请逐条执行并回报实际输出）
-1. `curl -fsS http://127.0.0.1:<信令端口>/health` 预期返回 `ok`
-2. `curl -fsS https://$domain/health` 预期返回 `ok`
-3. 确认信令端口仅监听 `127.0.0.1`；执行 `curl -s -o /dev/null -w "%{http_code}\\n" https://$domain/v1/ws` 预期返回 `400` 或 `403`（证明路由已直达 `rmsend-server`，而非 404/502）
-$coturnVerify
+### 严格输出规范（给我看的最终回复只能包含这些内容）
+安装成功时，**只复述**脚本最后输出的内容，不要添加任何密钥或配置转储：
+1. 服务器地址（脚本输出的 `https://...`）
+2. 状态（`待认领` 或 `已认领`）
+3. 脚本输出的那一条完整的 `rmsend://server?d=...` 链接（原样复制，不要改写或截断）
+4. 下一步一句话：「在手机 Rmsend 的添加服务器框里粘贴此链接，或只填服务器地址后完成认领。」（若已认领，则提示我粘贴链接或只填地址后由已有所有者设备批准。）
 
-### 完成后请按以下清单交付给我
-- 信令服务器 URL：`wss://$domain/v1/ws`
-${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生成值>\n' : ''}$clientCoturnBlock- 一条可直接导入 Rmsend「服务器管理」的配置串（`rmsend://server?d=<base64url无填充JSON>`，字段为 `name`、`serverUrl`、`serverToken`、`stunServers`、`turnUrl`、`turnUsername`、`turnCredential`），并提醒我导入后删除聊天记录，或在 App 内重新导出带安全密码加密的 `rmsend://server?e=...` 备份。
-- 建议的私人频道 ID 与强随机密码（用于端到端加密，提醒我仅在自己设备间勾选「私人频道」；分享给朋友时保持「完整服务器令牌」「私人频道标记」「TURN 中继凭据」关闭）
-- 后续一键升级命令：$updateCmd
+**绝对禁止**在聊天回复、摘要或代码块中输出：`RMSEND_MASTER_KEY`、master key 明文或 `\$RMSEND_DATA_DIR/master_key` 内容、任何频道密码、设备私钥（`device_sk` / Ed25519 私钥）、`SERVER_ACCESS_TOKEN` 的值。也不要让我把 `.env` 发给你。
+
+### 失败处理规则
+任何一步命令返回非零退出码或自检失败时：
+- **不要**自行编造修复步骤、不要连续重试改配置、不要跳过 TLS 校验或改用 `RMSEND_SKIP_TLS=1` 掩盖问题。
+- **原样贴出最后 30 行报错原文**给我：优先贴脚本终端输出的最后 30 行；如果是服务启动/自检问题，再附上 `journalctl -u rmsend-server -n 30 --no-pager` 的原始输出。
+- 贴完日志后停下来等我决定下一步。
+
+### 高级 / 其他方式（备选，不是本次默认）
+$advancedSection
 ''';
   }
 
@@ -199,6 +153,10 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
 
   List<Widget> _buildManualGuide(BuildContext context) {
     final theme = Theme.of(context);
+    final ip = _ipController.text.trim();
+    final domain = _domainController.text.trim();
+    final installEnv = domain.isNotEmpty ? 'RMSEND_DOMAIN="$domain"' : 'RMSEND_PUBLIC_IP="${ip.isNotEmpty ? ip : '你的服务器公网IP'}"';
+    final installCmd = 'chmod +x install.sh rmsend-server\n$installEnv sh install.sh install';
     return [
       RmsendSectionCard(
         child: Column(
@@ -208,15 +166,18 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
               children: [
                 Icon(Icons.hub_outlined, color: theme.colorScheme.primary),
                 const SizedBox(width: 8),
-                Text('部署架构一览', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                Expanded(
+                  child: Text('一键脚本部署（推荐）', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                ),
               ],
             ),
             const SizedBox(height: 8),
             const Text(
-              '• 信令服务（rmsend-server）：仅负责设备发现、WebRTC 握手与端到端加密短文本转发（几乎不占带宽）。\n'
-              '• 中继服务（coturn）：仅在 P2P 打洞失败时兜底转发文件流量。\n'
-              '• 局域网优先：两端在同一 Wi-Fi 时自动直连传输，零服务器流量消耗且兼容原版 LocalSend。',
-              style: TextStyle(height: 1.5),
+              '• 默认基线与当前生产一致：Nginx 监听 TCP 3443 终结 TLS（Let\'s Encrypt IP 证书 shortlived 或域名证书）+ 反代本机 rmsend-server。\n'
+              '• 脚本自动挑选空闲后端端口、生成并保护密钥、配置 systemd、签发证书并做公网自检，最后只输出服务器地址、状态和一条一次性导入串。\n'
+              '• 首次打开认领窗口后，请在手机上尽快填地址完成认领；认领后新设备需由所有者设备批准。\n'
+              '• 局域网优先：两端在同一 Wi-Fi 时仍优先直连传输，兼容原版 LocalSend。',
+              style: TextStyle(height: 1.5, fontSize: 13),
             ),
           ],
         ),
@@ -224,81 +185,61 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
       const SizedBox(height: 12),
       _StepCard(
         number: '1',
-        title: '准备一台 Linux 云服务器',
-        subtitle: '推荐 Ubuntu 22.04 / Debian 12 等主流 Linux，1C1G 或 2C2G 即可流畅运行。',
-        child: Text(
-          '若想给朋友使用，可让朋友各自部署自己的服务器创建独立频道，也可以分享你的共享频道二维码（共享频道默认绝不同步剪贴板）。',
-          style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontSize: 13),
+        title: '准备 Linux 服务器并放行端口',
+        subtitle: '推荐 Ubuntu 22.04 / 24.04 或 Debian 12（systemd 环境），1C1G 或 2C2G 即可运行。',
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: const [
+            RmsendStatusPill(label: 'TCP 3443 (HTTPS/WSS 入口)', color: Colors.blue),
+            RmsendStatusPill(label: 'TCP 80 (ACME 签发/续期)', color: Colors.orange),
+          ],
         ),
       ),
       const SizedBox(height: 12),
       _StepCard(
         number: '2',
-        title: '部署 rmsend-server 与 coturn',
-        subtitle: '默认拉取预构建镜像 ghcr.io/wikze/rmsend-server:latest，小内存服务器秒级启动（无需编译 Rust）。',
+        title: '放置二进制与 install.sh',
+        subtitle: '把 Linux 版 rmsend-server 与仓库的 server/install.sh 放在同一目录（如 /root/rmsend-deploy）。',
         child: RmsendCodeBlock(
           code:
-              'git clone https://github.com/wikze/Rmsend.git\n'
-              'cd Rmsend/server/deploy\n'
-              'cp .env.example .env\n'
-              'cp turnserver.conf.example turnserver.conf\n'
-              '# 编辑 .env 和 turnserver.conf，填入公网 IP 与强密码\n'
-              'docker compose up -d\n'
-              '# 如需源码自编译，取消 docker-compose.yml 中 build: 注释后加 --build\n'
-              'curl http://127.0.0.1:3000/health   # 预期输出 ok',
+              '# 目录内包含：install.sh、rmsend-server（Cargo 产物 server 需改名）\n'
+              'curl -fsSLO https://raw.githubusercontent.com/wikze/Rmsend/main/server/install.sh\n'
+              'ls -l install.sh rmsend-server',
           onCopy: () => _copy(
-            'git clone https://github.com/wikze/Rmsend.git\n'
-                'cd Rmsend/server/deploy\n'
-                'cp .env.example .env\n'
-                'cp turnserver.conf.example turnserver.conf\n'
-                'docker compose up -d\n'
-                'curl http://127.0.0.1:3000/health',
-            '已复制部署命令',
+            'curl -fsSLO https://raw.githubusercontent.com/wikze/Rmsend/main/server/install.sh\nls -l install.sh rmsend-server',
+            '已复制下载命令',
           ),
         ),
       ),
       const SizedBox(height: 12),
       _StepCard(
         number: '3',
-        title: '配置域名与 HTTPS / WSS 反向代理',
-        subtitle: '客户端使用 wss:// 加密连接信令服务，避免明文传输。',
+        title: '以 root 运行 install.sh install',
+        subtitle: '使用公网 IP 签 Let\'s Encrypt IP 证书；有域名也可改用 RMSEND_DOMAIN。',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const RmsendStatusPill(label: '方案 A：Cloudflare Tunnel（免备案推荐）', color: Colors.teal),
-            const SizedBox(height: 6),
-            const Text(
-              '在 Cloudflare Zero Trust → Tunnels → Public Hostname 新增路由：\n'
-              '• 域名：rmsend.example.com\n'
-              '• 服务类型：HTTP，地址：127.0.0.1:3000\n'
-              '注意：Cloudflare Tunnel 不代理 UDP，STUN/TURN 必须直连服务器公网 IP。',
-              style: TextStyle(fontSize: 13, height: 1.45),
-            ),
-            const SizedBox(height: 12),
-            const RmsendStatusPill(label: '方案 B：Nginx WebSocket 反代（有备案/海外）', color: Colors.blue),
-            const SizedBox(height: 6),
             RmsendCodeBlock(
-              code:
-                  'location / {\n'
-                  '  proxy_pass http://127.0.0.1:3000;\n'
-                  '  proxy_http_version 1.1;\n'
-                  '  proxy_set_header Upgrade \$http_upgrade;\n'
-                  '  proxy_set_header Connection "upgrade";\n'
-                  '  proxy_set_header Host \$host;\n'
-                  '  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\n'
-                  '  proxy_read_timeout 360s;\n'
-                  '}',
-              onCopy: () => _copy(
-                'location / {\n'
-                    '  proxy_pass http://127.0.0.1:3000;\n'
-                    '  proxy_http_version 1.1;\n'
-                    '  proxy_set_header Upgrade \$http_upgrade;\n'
-                    '  proxy_set_header Connection "upgrade";\n'
-                    '  proxy_set_header Host \$host;\n'
-                    '  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\n'
-                    '  proxy_read_timeout 360s;\n'
-                    '}',
-                '已复制 Nginx 配置',
+              code: installCmd,
+              onCopy: () => _copy(installCmd, '已复制安装命令'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _ipController,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: '公网 IP（可选，填入后上方命令自动替换）',
+                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _domainController,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: '域名（可选，填写后优先用域名证书）',
+                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               ),
             ),
           ],
@@ -307,58 +248,43 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
       const SizedBox(height: 12),
       _StepCard(
         number: '4',
-        title: '放行云服务器安全组 / 防火墙端口',
-        subtitle: '确保 STUN / TURN 打洞和中继端口可达（入方向允许）。',
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: const [
-            RmsendStatusPill(label: 'TCP 3478 (STUN/TURN)', color: Colors.orange),
-            RmsendStatusPill(label: 'UDP 3478 (STUN/TURN)', color: Colors.orange),
-            RmsendStatusPill(label: 'UDP 49152-49352 (TURN 中继)', color: Colors.orange),
-            RmsendStatusPill(label: 'TCP 443 (仅方案 B 需要)', color: Colors.blueGrey),
+        title: '在手机单框粘贴或填地址完成认领',
+        subtitle: '脚本终端最后 4 行只包含：服务器地址、状态、rmsend://server?d=... 导入串、下一步提示。',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '直接把脚本输出的服务器地址或 rmsend://server?d=... 链接粘贴到手机「添加服务器」单框即可。认领窗口打开期间请尽快认领，认领码不会打印在 systemd 日志里。',
+              style: TextStyle(fontSize: 13, height: 1.45),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              onPressed: () async {
+                await showServerConfigImportDialog(context, context.ref);
+              },
+              icon: const Icon(Icons.link, size: 18),
+              label: const Text('粘贴配置串导入服务器'),
+            ),
           ],
         ),
       ),
       const SizedBox(height: 12),
-      _StepCard(
-        number: '5',
-        title: '一键生成服务器配置串并导入 Rmsend',
-        subtitle: '在服务器终端运行下面一行命令输出 rmsend://server?d=...，直接粘贴到下方按钮即可免手填 6 个参数。',
-        child: Builder(
-          builder: (context) {
-            final domain = _effectiveDomain;
-            final ip = _effectiveIp;
-            final oneLiner =
-                'python3 -c "import base64,json,os; '
-                "env=dict(l.strip().split('=',1) for l in open('/opt/rmsend/.env') if '=' in l and not l.startswith('#')); "
-                "d={'name':'$domain','serverUrl':'wss://$domain/v1/ws','serverToken':env.get('SERVER_ACCESS_TOKEN',''),"
-                "'stunServers':['stun:$ip:3478','stun:stun.miwifi.com:3478'],'turnUrl':'turn:$ip:3478','turnUsername':'rmsend','turnCredential':'<填入TURN密码>'}; "
-                "print('rmsend://server?d='+base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip('='))\"";
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                RmsendCodeBlock(
-                  code: oneLiner,
-                  copyLabel: '复制生成命令',
-                  onCopy: () => _copy(oneLiner, '已复制配置串生成命令'),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  '提示：导入完成后建议在「服务器管理 → 导出/备份」生成带安全密码的 rmsend://server?e=... 加密备份；新建频道时会自动复用该服务器，分享给朋友默认仅生成受限单频道票据。',
-                  style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant, height: 1.45),
-                ),
-                const SizedBox(height: 10),
-                FilledButton.tonalIcon(
-                  onPressed: () async {
-                    await showServerConfigImportDialog(context, context.ref);
-                  },
-                  icon: const Icon(Icons.link, size: 18),
-                  label: const Text('粘贴配置串一键导入服务器'),
-                ),
-              ],
-            );
-          },
+      RmsendSectionCard(
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: 8),
+          title: const Text('高级 / 其他方式（Cloudflare Tunnel、Docker、手动源码）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          children: [
+            Text(
+              '• 升级：RMSEND_BINARY=./rmsend-server sh install.sh upgrade（先备份再替换，失败自动回滚）；回滚：sh install.sh rollback。\n'
+              '• 常用子命令：status、show-config、reopen-claim（撤销全部设备重新认领，慎用）、set-entry-url <https://新地址>。\n'
+              '• Cloudflare Tunnel（免备案域名，仅作回源补充）：先在 Zero Trust 中将 https://域名 指向 http://127.0.0.1:<后端端口>；Tunnel 不代理 UDP 且大流量较慢，不建议做主数据面。\n'
+              '• Docker Compose（旧版部署模板）：见仓库 server/deploy/docker-compose.yml 与 server/README.md 高级章节；容器路径默认不带一键认领脚本输出。\n'
+              '• 手动 cargo 构建：在仓库根目录执行 cargo build --release -p server，把 target/release/server 复制为 rmsend-server 后交给 install.sh 安装。\n'
+              '• 详情见 server/README.md。信任模型：频道密码以 AES-256-GCM 密文托管在服务器（RMSEND_MASTER_KEY 权限 600），非零知识；离线设备收不到已失效旧入口地址的变更。',
+              style: TextStyle(fontSize: 12.5, color: theme.colorScheme.onSurfaceVariant, height: 1.5),
+            ),
+          ],
         ),
       ),
     ];
@@ -474,54 +400,22 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
             Text('生成专属 AI 部署提示词', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
             Text(
-              '选择部署方式后一键复制，发给具备终端/SSH 能力的 AI 助手即可自动化部署与校验。下方输入框留空则保留占位符。',
+              '默认使用与生产一致的 Nginx + Let\'s Encrypt 证书（TCP 3443）与 install.sh 一键脚本。复制给具备终端/SSH 能力的 AI 助手后，它只会把服务器地址和一次性导入链接复述给你。',
               style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
-            ),
-            const SizedBox(height: 14),
-            const Text('HTTPS / WSS 方案', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 6),
-            RmsendSegmentedSwitch<_ProxyMode>(
-              expand: true,
-              items: const [
-                RmsendSegmentItem(value: _ProxyMode.cloudflareTunnel, label: 'Cloudflare Tunnel'),
-                RmsendSegmentItem(value: _ProxyMode.nginxTls, label: 'Nginx + HTTPS'),
-              ],
-              selected: _proxyMode,
-              onChanged: (v) => setState(() => _proxyMode = v),
-            ),
-            const SizedBox(height: 12),
-            const Text('部署方式', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 6),
-            RmsendSegmentedSwitch<_DeployMode>(
-              expand: true,
-              items: const [
-                RmsendSegmentItem(value: _DeployMode.dockerCompose, label: 'Docker（预构建镜像）'),
-                RmsendSegmentItem(value: _DeployMode.systemdSource, label: '二进制 + systemd'),
-              ],
-              selected: _deployMode,
-              onChanged: (v) => setState(() => _deployMode = v),
             ),
             const SizedBox(height: 10),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('同时部署 coturn 中继（P2P 失败兜底）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-              subtitle: const Text('关闭后仅部署信令服务，免开 UDP 3478 与中继端口', style: TextStyle(fontSize: 12)),
-              value: _includeCoturn,
-              onChanged: (v) => setState(() => _includeCoturn = v),
+              title: const Text('提示词附带高级/其他方式说明', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+              subtitle: const Text('在提示词末尾列出 Cloudflare Tunnel / Docker / 手动 cargo 作为备选说明', style: TextStyle(fontSize: 12)),
+              value: _includeAdvancedPrompt,
+              onChanged: (v) => setState(() => _includeAdvancedPrompt = v),
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('强制频道密码与服务器令牌（推荐）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-              subtitle: const Text('自动生成 SERVER_ACCESS_TOKEN 并启用 REQUIRE_CHANNEL_PASSWORD=true', style: TextStyle(fontSize: 12)),
-              value: _strictAuth,
-              onChanged: (v) => setState(() => _strictAuth = v),
-            ),
-            const SizedBox(height: 6),
             TextField(
               controller: _domainController,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                labelText: '你的域名（可选，默认 rmsend.example.com）',
+                labelText: '域名（可选；填写则优先用域名证书）',
                 contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               ),
             ),
@@ -530,7 +424,7 @@ ${_strictAuth ? '- 服务器访问令牌（SERVER_ACCESS_TOKEN）：<实际生�
               controller: _ipController,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                labelText: '服务器公网 IP（可选，用于 TURN 直连）',
+                labelText: '服务器公网 IP（可选；用于 IP 证书 RMSEND_PUBLIC_IP）',
                 contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               ),
             ),

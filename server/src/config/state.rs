@@ -1,4 +1,5 @@
 use crate::util::proxy::TrustedProxies;
+use axum::body::Bytes;
 use localsend::webrtc::signaling::{
     ClientInfoWithoutId, WsServerMessage, WsServerRelayTextMessage,
 };
@@ -17,6 +18,7 @@ pub struct ServerConfig {
     pub max_requests_per_ip_per_hour: u32,
     pub max_messages_per_ip_per_hour: u32,
     pub max_text_payload_bytes: usize,
+    pub max_relay_file_bytes: usize,
     pub max_offline_messages_per_channel: usize,
     pub offline_message_ttl: Duration,
     pub channel_idle_ttl: Duration,
@@ -33,6 +35,7 @@ impl Default for ServerConfig {
             max_requests_per_ip_per_hour: 1000,
             max_messages_per_ip_per_hour: 10_000,
             max_text_payload_bytes: 65_536,
+            max_relay_file_bytes: 50 * 1024 * 1024,
             max_offline_messages_per_channel: 30,
             offline_message_ttl: Duration::from_secs(86_400),
             channel_idle_ttl: Duration::from_secs(86_400),
@@ -58,6 +61,7 @@ impl ServerConfig {
                 default.max_messages_per_ip_per_hour,
             ),
             max_text_payload_bytes: parse_env("MAX_TEXT_PAYLOAD_BYTES", default.max_text_payload_bytes),
+            max_relay_file_bytes: parse_env("MAX_RELAY_FILE_BYTES", default.max_relay_file_bytes),
             max_offline_messages_per_channel: parse_env(
                 "MAX_OFFLINE_MESSAGES_PER_CHANNEL",
                 default.max_offline_messages_per_channel,
@@ -154,6 +158,16 @@ impl RoomState {
 
 pub type IpRequestCountMap = Arc<Mutex<HashMap<String, u32>>>;
 
+/// In-memory rendezvous pipe for a single encrypted binary file relay transfer.
+pub struct RelaySlot {
+    pub token_hash: [u8; 32],
+    pub created_at: Instant,
+    pub tx: Option<mpsc::Sender<Result<Bytes, std::io::Error>>>,
+    pub rx: Option<mpsc::Receiver<Result<Bytes, std::io::Error>>>,
+}
+
+pub type RelaySlotMap = Arc<Mutex<HashMap<String, RelaySlot>>>;
+
 #[derive(Clone)]
 pub struct AppState {
     /// Active rooms (both named channels and legacy IP groups).
@@ -165,11 +179,17 @@ pub struct AppState {
     /// Map of IP groups to the number of WebSocket messages in the current hour.
     pub message_count_map: IpRequestCountMap,
 
+    /// Active in-memory binary relay transfer slots.
+    pub relay_slots: RelaySlotMap,
+
     /// Reverse proxies whose `X-Forwarded-For` header is believed.
     pub trusted_proxies: Arc<TrustedProxies>,
 
     /// Server limits and policy settings.
     pub config: Arc<ServerConfig>,
+
+    /// Optional persistent control plane (devices, channels, sync).
+    pub control: Option<Arc<crate::control::store::ControlPlane>>,
 }
 
 impl AppState {
@@ -178,9 +198,20 @@ impl AppState {
             rooms: Arc::new(RwLock::new(HashMap::new())),
             request_count_map: Arc::new(Mutex::new(HashMap::new())),
             message_count_map: Arc::new(Mutex::new(HashMap::new())),
+            relay_slots: Arc::new(Mutex::new(HashMap::new())),
             trusted_proxies: Arc::new(trusted_proxies),
             config: Arc::new(config),
+            control: None,
         }
+    }
+
+    pub fn with_control_plane(mut self, control: Option<Arc<crate::control::store::ControlPlane>>) -> Self {
+        self.control = control;
+        self
+    }
+
+    pub fn control_plane(&self) -> Option<&Arc<crate::control::store::ControlPlane>> {
+        self.control.as_ref()
     }
 }
 

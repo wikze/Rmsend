@@ -3,6 +3,12 @@
 # Pub workspace resolution output
 /.dart_tool/
 
+# Flutter test/tool output at the repository root
+/build/
+
+# Path produced when a Windows variable was expanded unquoted at the repo root
+/%SystemDrive%/
+
 # Rust workspace build output
 /target/
 

@@ -53,6 +53,9 @@ pub enum WsServerMessage {
     /// SDP answer from a peer to another peer.
     Answer(WsServerSdpMessage),
 
+    /// Trickle ICE candidate from a peer to another peer.
+    Candidate(WsServerIceCandidateMessage),
+
     /// Relayed text or clipboard message (typically end-to-end encrypted).
     RelayText(WsServerRelayTextMessage),
 
@@ -60,6 +63,45 @@ pub enum WsServerMessage {
     Error {
         /// The error code.
         code: u16,
+    },
+
+    /// Server-level configuration revision changed (control plane push).
+    #[serde(rename = "config.changed", rename_all = "camelCase")]
+    ConfigChanged {
+        revision: i64,
+    },
+
+    /// A new device requests owner approval (control plane push).
+    #[serde(rename = "device.request", rename_all = "camelCase")]
+    DeviceRequest {
+        request_id: String,
+        device_id: String,
+        name: String,
+        platform: String,
+        code: String,
+        expires_at: i64,
+    },
+
+    /// A device record changed state (approved/rejected/revoked).
+    #[serde(rename = "device.changed", rename_all = "camelCase")]
+    DeviceChanged {
+        device_id: String,
+        status: String,
+        #[serde(default)]
+        role: Option<String>,
+    },
+
+    /// A previously approved device was revoked.
+    #[serde(rename = "device.revoked", rename_all = "camelCase")]
+    DeviceRevoked {
+        device_id: String,
+    },
+
+    /// Control plane hello (owner subscription established).
+    #[serde(rename = "control.hello", rename_all = "camelCase")]
+    ControlHello {
+        server_id: String,
+        revision: i64,
     },
 }
 
@@ -73,6 +115,16 @@ pub enum ChannelMessageKind {
     Clipboard,
     /// Fallback encrypted small-file chunk (max 2 MB total) when WebRTC P2P fails.
     FileFallback,
+}
+
+#[cfg(feature = "webrtc-signaling")]
+fn path_and_query_only(uri: &str) -> String {
+    let no_scheme = uri.split_once("://").map(|(_, rest)| rest).unwrap_or(uri);
+    let path_part = match no_scheme.find('/') {
+        Some(idx) => &no_scheme[idx..],
+        None => "/",
+    };
+    path_part.split('?').next().unwrap_or(path_part).to_string()
 }
 
 /// Result of probing a signaling server URL and optional access token.
@@ -138,6 +190,25 @@ pub struct WsServerSdpMessage {
     /// The SDP string for the answer.
     /// Compressed with zlib, then encoded with base64 without padding.
     pub sdp: String,
+}
+
+#[derive(Clone, Deserialize, Eq, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsServerIceCandidateMessage {
+    /// Server-assigned ID of the peer that sent the candidate.
+    pub peer_id: Uuid,
+
+    /// The WebRTC session ID this candidate belongs to.
+    pub session_id: String,
+
+    /// ICE candidate string (`candidate:...`).
+    pub candidate: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdp_mid: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdp_mline_index: Option<u16>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Serialize, PartialEq)]
@@ -223,6 +294,7 @@ pub enum WsClientMessage {
     Update { info: ClientInfoWithoutId },
     Offer(WsClientSdpMessage),
     Answer(WsClientSdpMessage),
+    Candidate(WsClientIceCandidateMessage),
     RelayText(WsClientRelayTextMessage),
 }
 
@@ -275,6 +347,25 @@ pub struct WsClientSdpMessage {
     pub sdp: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WsClientIceCandidateMessage {
+    /// The WebRTC session ID this candidate belongs to.
+    pub session_id: String,
+
+    /// Target peer ID.
+    pub target: Uuid,
+
+    /// ICE candidate string (`candidate:...`).
+    pub candidate: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdp_mid: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdp_mline_index: Option<u16>,
+}
+
 pub struct SignalingConnection {
     /// The peer info received from the server of the client.
     pub client: ClientInfo,
@@ -300,8 +391,21 @@ impl SignalingConnection {
         info: &ClientInfoWithoutId,
         channel: Option<&ChannelAuth>,
     ) -> Result<SignalingConnection> {
+        Self::connect_with_owner_channel(uri, info, channel, None).await
+    }
+
+    /// Like `connect_with_channel`, optionally attaching Ed25519 owner-device
+    /// signature headers so the server can recognize an owner even when
+    /// `SERVER_ACCESS_TOKEN` is unset, and push control notifications.
+    pub async fn connect_with_owner_channel<S: Into<String>>(
+        uri: S,
+        info: &ClientInfoWithoutId,
+        channel: Option<&ChannelAuth>,
+        owner_device: Option<(&str, &str)>,
+    ) -> Result<SignalingConnection> {
         let encoded_info = base64::encode(&serde_json::to_string(info)?);
         let base_uri = uri.into();
+        let ws_path = path_and_query_only(&base_uri);
         let separator = if base_uri.contains('?') { '&' } else { '?' };
         let mut uri = format!("{base_uri}{separator}d={encoded_info}");
         if let Some(ch) = channel {
@@ -325,6 +429,27 @@ impl SignalingConnection {
                 request
                     .headers_mut()
                     .insert(tungstenite::http::header::AUTHORIZATION, header_value);
+            }
+        }
+        if let Some((device_id, sk_pem)) = owner_device {
+            // Sign the exact path (including any query string) that the server verifies.
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+            let msg = format!("rmsend-auth-v1\nGET\n{ws_path}\n{}\n{ts}", crate::crypto::hash::sha256_hex(b""));
+            if let Ok(sig) = crate::crypto::token::sign_message(sk_pem, msg.as_bytes()) {
+                use ::base64::Engine as _;
+                let sig_b64 = ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
+                request.headers_mut().insert(
+                    tungstenite::http::header::HeaderName::from_static("x-rmsend-device"),
+                    tungstenite::http::header::HeaderValue::from_str(device_id)?,
+                );
+                request.headers_mut().insert(
+                    tungstenite::http::header::HeaderName::from_static("x-rmsend-timestamp"),
+                    tungstenite::http::header::HeaderValue::from_str(&ts.to_string())?,
+                );
+                request.headers_mut().insert(
+                    tungstenite::http::header::HeaderName::from_static("x-rmsend-signature"),
+                    tungstenite::http::header::HeaderValue::from_str(&sig_b64)?,
+                );
             }
         }
 
@@ -378,7 +503,7 @@ impl SignalingConnection {
 
         let (mut write, read) = ws_stream.split();
 
-        let (send_tx, mut send_rx) = mpsc::channel(1);
+        let (send_tx, mut send_rx) = mpsc::channel(64);
 
         tokio::spawn(async move {
             // Keepalive interval must stay well below Cloudflare Tunnel's 100s idle
@@ -414,7 +539,7 @@ impl SignalingConnection {
             }
         });
 
-        let (receive_tx, receive_rx) = mpsc::channel(1);
+        let (receive_tx, receive_rx) = mpsc::channel(64);
         let (client_tx, mut client_rx) = mpsc::channel::<ClientInfo>(1);
 
         tokio::spawn(async move {
@@ -463,14 +588,25 @@ impl SignalingConnection {
     pub fn start_listener(
         mut self,
     ) -> (ManagedSignalingConnection, mpsc::Receiver<WsServerMessage>) {
-        let (tx, rx) = mpsc::channel::<WsServerMessage>(16);
+        let (tx, rx) = mpsc::channel::<WsServerMessage>(64);
         let on_answer: Arc<Mutex<HashMap<String, AnswerCallback>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let candidate_channels: CandidateChannelMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending_candidates: PendingCandidateMap = Arc::new(Mutex::new(HashMap::new()));
 
         {
             let on_answer = on_answer.clone();
+            let candidate_channels = candidate_channels.clone();
+            let pending_candidates = pending_candidates.clone();
             tokio::spawn(async move {
                 while let Some(message) = self.rx.recv().await {
+                    // Route trickle ICE candidates in Rust without waking the Dart isolate.
+                    if let WsServerMessage::Candidate(cand) = message {
+                        route_incoming_candidate(cand, &candidate_channels, &pending_candidates)
+                            .await;
+                        continue;
+                    }
+
                     // send answer
                     if let WsServerMessage::Answer(sdp) = message.clone() {
                         if let Some(callback) = on_answer.lock().await.remove(&sdp.session_id) {
@@ -490,6 +626,8 @@ impl SignalingConnection {
                 client: self.client,
                 tx: self.tx,
                 on_answer,
+                candidate_channels,
+                pending_candidates,
             },
             rx,
         )
@@ -513,18 +651,63 @@ impl SignalingConnection {
         Ok(())
     }
 
+    pub async fn send_candidate(&self, message: WsClientIceCandidateMessage) -> Result<()> {
+        send_candidate(&self.tx, message).await
+    }
+
     pub async fn send_relay_text(&self, message: WsClientRelayTextMessage) -> Result<()> {
         send_relay_text(&self.tx, message).await
     }
 }
 
+const MAX_PENDING_CANDIDATE_SESSIONS: usize = 32;
+const MAX_PENDING_CANDIDATES_PER_SESSION: usize = 64;
+const PENDING_CANDIDATE_TTL: Duration = Duration::from_secs(30);
+
 type AnswerCallback = Box<dyn FnOnce(WsServerSdpMessage) + Send + Sync>;
+type CandidateChannelMap =
+    Arc<Mutex<HashMap<String, mpsc::UnboundedSender<WsServerIceCandidateMessage>>>>;
+type PendingCandidateMap =
+    Arc<Mutex<HashMap<String, (std::time::Instant, Vec<WsServerIceCandidateMessage>)>>>;
+
+async fn route_incoming_candidate(
+    cand: WsServerIceCandidateMessage,
+    candidate_channels: &CandidateChannelMap,
+    pending_candidates: &PendingCandidateMap,
+) {
+    let active_tx = candidate_channels.lock().await.get(&cand.session_id).cloned();
+    if let Some(tx) = active_tx {
+        let _ = tx.send(cand);
+        return;
+    }
+
+    let now = std::time::Instant::now();
+    let mut pending = pending_candidates.lock().await;
+    pending.retain(|_, (created, _)| now.duration_since(*created) < PENDING_CANDIDATE_TTL);
+    if !pending.contains_key(&cand.session_id) && pending.len() >= MAX_PENDING_CANDIDATE_SESSIONS {
+        if let Some(oldest_key) = pending
+            .iter()
+            .min_by_key(|(_, (created, _))| *created)
+            .map(|(k, _)| k.clone())
+        {
+            pending.remove(&oldest_key);
+        }
+    }
+    let entry = pending
+        .entry(cand.session_id.clone())
+        .or_insert_with(|| (now, Vec::new()));
+    if entry.1.len() < MAX_PENDING_CANDIDATES_PER_SESSION {
+        entry.1.push(cand);
+    }
+}
 
 pub struct ManagedSignalingConnection {
     /// The peer info received from the server of the client.
     pub client: ClientInfo,
     tx: mpsc::Sender<WsClientMessage>,
     on_answer: Arc<Mutex<HashMap<String, AnswerCallback>>>,
+    candidate_channels: CandidateChannelMap,
+    pending_candidates: PendingCandidateMap,
 }
 
 #[cfg(feature = "webrtc-signaling")]
@@ -547,6 +730,10 @@ impl ManagedSignalingConnection {
         Ok(())
     }
 
+    pub async fn send_candidate(&self, message: WsClientIceCandidateMessage) -> Result<()> {
+        send_candidate(&self.tx, message).await
+    }
+
     pub async fn send_relay_text(&self, message: WsClientRelayTextMessage) -> Result<()> {
         send_relay_text(&self.tx, message).await
     }
@@ -558,6 +745,37 @@ impl ManagedSignalingConnection {
     {
         let mut callbacks = self.on_answer.lock().await;
         callbacks.insert(session_id, Box::new(callback));
+    }
+
+    /// Subscribes to incoming Trickle ICE candidates for `session_id`.
+    /// Any candidates that arrived before subscription are flushed in order.
+    pub async fn subscribe_candidates(
+        &self,
+        session_id: String,
+    ) -> mpsc::UnboundedReceiver<WsServerIceCandidateMessage> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        // Hold candidate_channels while draining pending_candidates so no candidate
+        // can race between checking the map and registering the channel.
+        let mut channels = self.candidate_channels.lock().await;
+        channels.insert(session_id.clone(), tx.clone());
+        let buffered = self.pending_candidates.lock().await.remove(&session_id);
+        drop(channels);
+        if let Some((_, list)) = buffered {
+            for cand in list {
+                let _ = tx.send(cand);
+            }
+        }
+        rx
+    }
+
+    /// Stops receiving Trickle ICE candidates for `session_id` and frees any buffered entries.
+    pub async fn unsubscribe_candidates(&self, session_id: &str) {
+        self.candidate_channels.lock().await.remove(session_id);
+        self.pending_candidates.lock().await.remove(session_id);
+    }
+
+    pub(crate) fn sender_clone(&self) -> mpsc::Sender<WsClientMessage> {
+        self.tx.clone()
     }
 }
 
@@ -601,6 +819,15 @@ async fn send_answer(
     .await?;
 
     tracing::debug!("Sent answer to {target} with session ID {session_id}");
+
+    Ok(())
+}
+
+async fn send_candidate(
+    tx: &mpsc::Sender<WsClientMessage>,
+    message: WsClientIceCandidateMessage,
+) -> Result<()> {
+    tx.send(WsClientMessage::Candidate(message)).await?;
 
     Ok(())
 }
@@ -916,5 +1143,101 @@ mod tests {
         assert_eq!(message, decoded);
         assert!(encoded.contains(r#""type":"RELAY_TEXT""#));
         assert!(encoded.contains(r#""offline":true"#));
+    }
+
+    #[test]
+    fn ws_candidate_messages_round_trip() {
+        let client_msg = WsClientMessage::Candidate(WsClientIceCandidateMessage {
+            session_id: "sess-1".to_string(),
+            target: Uuid::nil(),
+            candidate: "candidate:1 1 UDP 2122260223 192.168.1.2 50000 typ host".to_string(),
+            sdp_mid: Some("0".to_string()),
+            sdp_mline_index: Some(0),
+        });
+        let encoded = serde_json::to_string(&client_msg).unwrap();
+        let decoded: WsClientMessage = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(client_msg, decoded);
+        assert!(encoded.contains(r#""type":"CANDIDATE""#));
+
+        let server_msg = WsServerMessage::Candidate(WsServerIceCandidateMessage {
+            peer_id: Uuid::nil(),
+            session_id: "sess-1".to_string(),
+            candidate: "candidate:1 1 UDP 2122260223 192.168.1.2 50000 typ host".to_string(),
+            sdp_mid: Some("0".to_string()),
+            sdp_mline_index: Some(0),
+        });
+        let encoded_s = serde_json::to_string(&server_msg).unwrap();
+        let decoded_s: WsServerMessage = serde_json::from_str(&encoded_s).unwrap();
+        assert_eq!(server_msg, decoded_s);
+        assert!(encoded_s.contains(r#""type":"CANDIDATE""#));
+    }
+
+    #[tokio::test]
+    async fn managed_signaling_buffers_and_flushes_candidates() {
+        let (tx, _rx_out) = mpsc::channel(8);
+        let (in_tx, in_rx) = mpsc::channel(8);
+        let conn = SignalingConnection {
+            client: ClientInfo {
+                id: Uuid::nil(),
+                alias: "Me".to_string(),
+                version: "2.3".to_string(),
+                device_model: None,
+                device_type: None,
+                token: "tok".to_string(),
+            },
+            tx,
+            rx: in_rx,
+        };
+        let (managed, mut server_rx) = conn.start_listener();
+
+        // Send two candidates BEFORE subscribing.
+        in_tx
+            .send(WsServerMessage::Candidate(WsServerIceCandidateMessage {
+                peer_id: Uuid::nil(),
+                session_id: "s1".to_string(),
+                candidate: "candidate:first".to_string(),
+                sdp_mid: Some("0".to_string()),
+                sdp_mline_index: Some(0),
+            }))
+            .await
+            .unwrap();
+        in_tx
+            .send(WsServerMessage::Candidate(WsServerIceCandidateMessage {
+                peer_id: Uuid::nil(),
+                session_id: "s1".to_string(),
+                candidate: "candidate:second".to_string(),
+                sdp_mid: Some("0".to_string()),
+                sdp_mline_index: Some(0),
+            }))
+            .await
+            .unwrap();
+        // Send a non-candidate message to ensure listener has drained the candidates first.
+        in_tx
+            .send(WsServerMessage::Left { peer_id: Uuid::nil() })
+            .await
+            .unwrap();
+        assert!(matches!(
+            server_rx.recv().await,
+            Some(WsServerMessage::Left { .. })
+        ));
+
+        let mut cand_rx = managed.subscribe_candidates("s1".to_string()).await;
+        assert_eq!(cand_rx.recv().await.unwrap().candidate, "candidate:first");
+        assert_eq!(cand_rx.recv().await.unwrap().candidate, "candidate:second");
+
+        // Live candidate delivered directly after subscription.
+        in_tx
+            .send(WsServerMessage::Candidate(WsServerIceCandidateMessage {
+                peer_id: Uuid::nil(),
+                session_id: "s1".to_string(),
+                candidate: "candidate:third".to_string(),
+                sdp_mid: None,
+                sdp_mline_index: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(cand_rx.recv().await.unwrap().candidate, "candidate:third");
+
+        managed.unsubscribe_candidates("s1").await;
     }
 }

@@ -2,11 +2,17 @@ package org.localsend.localsend_app
 
 import android.content.Context
 import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.Log
 import java.util.Locale
 
-fun openUri(context: Context, uriStr: String) {
+private const val TAG = "FileOpener"
+
+class OpenUriException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+fun openUri(context: Context, uriStr: String): Boolean {
     val uri = Uri.parse(uriStr)
     val intent = Intent(Intent.ACTION_VIEW, uri)
     val type = if (DocumentsContract.isTreeUri(uri) && !DocumentsContract.isDocumentUri(context, uri)) {
@@ -23,7 +29,19 @@ fun openUri(context: Context, uriStr: String) {
 
     intent.setDataAndType(uri, type)
     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(intent)
+    try {
+        context.startActivity(intent)
+        return true
+    } catch (e: ActivityNotFoundException) {
+        Log.w(TAG, "No activity available to open URI: $uriStr", e)
+        throw OpenUriException("No app available to open this folder or file", e)
+    } catch (e: SecurityException) {
+        Log.w(TAG, "Permission denied while opening URI: $uriStr", e)
+        throw OpenUriException("Permission denied to open this folder or file", e)
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to open URI: $uriStr", e)
+        throw OpenUriException(e.message ?: "Failed to open this folder or file", e)
+    }
 }
 
 private fun getFileType(filePath: String): String? {

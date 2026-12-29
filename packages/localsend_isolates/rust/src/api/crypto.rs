@@ -21,6 +21,16 @@ pub struct KeyPair {
     pub public_key: String,
 }
 
+/// Signs arbitrary bytes with an Ed25519 PKCS#8 PEM private key. Returns raw 64-byte signature.
+pub fn sign_message(private_key: String, message: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+    localsend::crypto::token::sign_message(&private_key, &message)
+}
+
+/// Verifies a raw Ed25519 signature over `message` using an SPKI PEM public key.
+pub fn verify_message(public_key: String, message: Vec<u8>, signature: Vec<u8>) -> anyhow::Result<bool> {
+    localsend::crypto::token::verify_message(&public_key, &message, &signature)
+}
+
 /// Generates a new device identity: an RSA-2048 key pair and a self-signed
 /// certificate whose SHA-256 fingerprint identifies the device.
 pub fn generate_security_context() -> anyhow::Result<SecurityContext> {
@@ -187,4 +197,79 @@ pub fn encrypt_server_config(password: String, plaintext: String) -> anyhow::Res
 /// Decrypts an encrypted server profile JSON payload produced by [encrypt_server_config].
 pub fn decrypt_server_config(password: String, encoded: String) -> anyhow::Result<String> {
     localsend::crypto::channel::decrypt_server_config(&password, &encoded)
+}
+
+/// Encrypts a binary streaming relay chunk with ChaCha20-Poly1305.
+pub fn encrypt_relay_chunk(
+    key: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    chunk_index: u64,
+    aad: String,
+    plaintext: Vec<u8>,
+) -> anyhow::Result<Vec<u8>> {
+    let key_arr: [u8; 32] = key
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid relay key length (expected 32 bytes)"))?;
+    let prefix_arr: [u8; 4] = nonce_prefix
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid nonce prefix length (expected 4 bytes)"))?;
+    localsend::crypto::channel::encrypt_relay_chunk(
+        &key_arr,
+        &prefix_arr,
+        chunk_index,
+        &aad,
+        &plaintext,
+    )
+}
+
+/// Encrypts 1..N consecutive 256 KiB blocks of `plaintext` into wire-ready
+/// binary relay frames (`[u32 big-endian ciphertext length][ciphertext + tag]`).
+///
+/// `firstChunkIndex` is the chunk index of the first block. The returned bytes
+/// can be written to the relay request as-is; batching cuts Dart<->Rust calls
+/// by up to four times compared with [encrypt_relay_chunk] while keeping the
+/// wire format identical. Empty plaintext returns an empty buffer.
+pub fn encrypt_relay_frames(
+    key: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    first_chunk_index: u64,
+    aad: String,
+    plaintext: Vec<u8>,
+) -> anyhow::Result<Vec<u8>> {
+    let key_arr: [u8; 32] = key
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid relay key length (expected 32 bytes)"))?;
+    let prefix_arr: [u8; 4] = nonce_prefix
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid nonce prefix length (expected 4 bytes)"))?;
+    localsend::crypto::channel::encrypt_relay_frames(
+        &key_arr,
+        &prefix_arr,
+        first_chunk_index,
+        &aad,
+        &plaintext,
+    )
+}
+
+/// Decrypts a binary streaming relay chunk produced by [encrypt_relay_chunk].
+pub fn decrypt_relay_chunk(
+    key: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    chunk_index: u64,
+    aad: String,
+    ciphertext: Vec<u8>,
+) -> anyhow::Result<Vec<u8>> {
+    let key_arr: [u8; 32] = key
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid relay key length (expected 32 bytes)"))?;
+    let prefix_arr: [u8; 4] = nonce_prefix
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid nonce prefix length (expected 4 bytes)"))?;
+    localsend::crypto::channel::decrypt_relay_chunk(
+        &key_arr,
+        &prefix_arr,
+        chunk_index,
+        &aad,
+        &ciphertext,
+    )
 }

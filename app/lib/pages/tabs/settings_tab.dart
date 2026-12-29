@@ -15,6 +15,7 @@ import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/network/background_receive_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/server_profiles_provider.dart';
@@ -26,9 +27,11 @@ import 'package:localsend_app/util/device_type_ext.dart';
 import 'package:localsend_app/util/i18n.dart';
 import 'package:localsend_app/util/native/device_info_helper.dart';
 import 'package:localsend_app/util/native/macos_channel.dart';
+import 'package:localsend_app/util/native/open_folder_action.dart';
 import 'package:localsend_app/util/native/pick_directory_path.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/update_checker.dart';
+import 'package:localsend_app/widget/background_receive_settings_content.dart';
 import 'package:localsend_app/widget/clipboard_sync_settings_content.dart';
 import 'package:localsend_app/widget/dialogs/encryption_disabled_notice.dart';
 import 'package:localsend_app/widget/dialogs/pin_dialog.dart';
@@ -50,6 +53,7 @@ enum _SettingsGroup {
   general,
   transfer,
   clipboard,
+  backgroundReceive,
   network,
   channels,
   about,
@@ -95,6 +99,32 @@ class _SettingsTabState extends State<SettingsTab> {
         final msgState = ref.watch(channelMessagesProvider);
         final syncOnResume = ref.watch(syncClipboardOnResumeProvider);
         final channels = ref.watch(channelsProvider);
+        final backgroundReceive = checkPlatform([TargetPlatform.android]) ? ref.watch(backgroundReceiveProvider) : null;
+        final backgroundStatus = backgroundReceive?.status;
+        final backgroundLabel = switch (backgroundStatus) {
+          BackgroundReceiveStatus.checking => '检查中',
+          BackgroundReceiveStatus.permissionRequired => '需要通知权限',
+          BackgroundReceiveStatus.starting => '启动中',
+          BackgroundReceiveStatus.running => '后台接收中',
+          BackgroundReceiveStatus.degraded => '已降级',
+          BackgroundReceiveStatus.error => '启动失败',
+          _ => '未开启',
+        };
+        final backgroundBadgeColor = switch (backgroundStatus) {
+          BackgroundReceiveStatus.running => Colors.teal,
+          BackgroundReceiveStatus.permissionRequired || BackgroundReceiveStatus.degraded => Colors.orange,
+          BackgroundReceiveStatus.error => colorScheme.error,
+          _ => Colors.blueGrey,
+        };
+        final backgroundSummary = switch (backgroundStatus) {
+          BackgroundReceiveStatus.running => '已连接 ${backgroundReceive!.connectedChannelCount} 个频道 · 通知已保留',
+          BackgroundReceiveStatus.permissionRequired => '需要通知权限',
+          BackgroundReceiveStatus.starting => '正在启动后台服务…',
+          BackgroundReceiveStatus.degraded => backgroundReceive?.warningText ?? '已降级',
+          BackgroundReceiveStatus.error => backgroundReceive?.errorMessage ?? '启动失败',
+          BackgroundReceiveStatus.checking => '正在检查权限…',
+          _ => '未开启',
+        };
         final serverProfiles = ref.watch(serverProfilesProvider);
         final versionAsync = ref.watch(versionProvider);
         final allExpanded = _expandedGroups.length == _SettingsGroup.values.length;
@@ -288,6 +318,7 @@ class _SettingsTabState extends State<SettingsTab> {
                             await removeExistingDestinationAccess();
                           }
                         },
+                        onOpen: () => openDownloadFolderWithFeedback(context, destination: vm.settings.destination),
                       ),
                     _SwitchSettingRow(
                       label: t.settingsTab.receive.quickSave,
@@ -382,6 +413,24 @@ class _SettingsTabState extends State<SettingsTab> {
                     ),
                   ],
                 ),
+                if (backgroundReceive != null)
+                  _CollapsibleSettingsSection(
+                    icon: Icons.notifications_active_outlined,
+                    title: '后台接收',
+                    summary: backgroundSummary,
+                    badge: backgroundStatus == BackgroundReceiveStatus.disabled
+                        ? null
+                        : RmsendStatusPill(
+                            label: backgroundLabel,
+                            color: backgroundBadgeColor,
+                            showDot: backgroundStatus == BackgroundReceiveStatus.running,
+                          ),
+                    expanded: _expandedGroups.contains(_SettingsGroup.backgroundReceive),
+                    onToggle: () => _toggleGroup(_SettingsGroup.backgroundReceive),
+                    children: const [
+                      BackgroundReceiveSettingsContent(padding: EdgeInsets.fromLTRB(16, 12, 16, 16)),
+                    ],
+                  ),
                 _CollapsibleSettingsSection(
                   icon: Icons.wifi_tethering_outlined,
                   title: '网络与设备',
@@ -1519,6 +1568,7 @@ class _DestinationEntry extends StatelessWidget {
   final bool isCompact;
   final VoidCallback onPick;
   final VoidCallback onReset;
+  final VoidCallback onOpen;
 
   const _DestinationEntry({
     required this.label,
@@ -1526,6 +1576,7 @@ class _DestinationEntry extends StatelessWidget {
     required this.isCompact,
     required this.onPick,
     required this.onReset,
+    required this.onOpen,
   });
 
   @override
@@ -1571,6 +1622,12 @@ class _DestinationEntry extends StatelessWidget {
             child: const Text('恢复默认'),
           );
 
+    final openButton = OutlinedButton.icon(
+      onPressed: onOpen,
+      icon: const Icon(Icons.folder_open, size: 18),
+      label: const Text('打开下载文件夹'),
+    );
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
@@ -1593,6 +1650,11 @@ class _DestinationEntry extends StatelessWidget {
                 ],
               ],
             ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: openButton,
+            ),
           ] else
             Row(
               children: [
@@ -1603,6 +1665,8 @@ class _DestinationEntry extends StatelessWidget {
                   const SizedBox(width: 8),
                   resetButton,
                 ],
+                const SizedBox(width: 8),
+                openButton,
               ],
             ),
         ],

@@ -12,7 +12,7 @@ import 'package:uuid/uuid.dart';
 
 part 'webrtc.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `sign`
+// These functions are ignored because they are not marked as `pub`: `parse_control_push_json`, `sign`
 
 Stream<WsServerMessage> connect({
   required String uri,
@@ -41,6 +41,38 @@ Stream<WsServerMessage> connectWithChannel({
   onConnection: onConnection,
 );
 
+/// Like `connect_with_channel`, with optional control-plane owner credentials
+/// `(owner_device_id, owner_device_private_key_pem)` for signed owner headers.
+Stream<WsServerMessage> connectWithChannelOwner({
+  required String uri,
+  required ProposingClientInfo info,
+  required String privateKey,
+  ChannelAuth? channel,
+  String? ownerDeviceId,
+  String? ownerDevicePrivateKeyPem,
+  required RsCancellationToken cancelToken,
+  required FutureOr<void> Function(LsSignalingConnection) onConnection,
+}) => RustLib.instance.api.crateApiWebrtcConnectWithChannelOwner(
+  uri: uri,
+  info: info,
+  privateKey: privateKey,
+  channel: channel,
+  ownerDeviceId: ownerDeviceId,
+  ownerDevicePrivateKeyPem: ownerDevicePrivateKeyPem,
+  cancelToken: cancelToken,
+  onConnection: onConnection,
+);
+
+/// Connects to the dedicated control-plane push WebSocket (`/rmsend/v1/owner-sub/ws`)
+/// as an authenticated owner device. Emits typed [WsServerMessage] notifications
+/// (`ConfigChanged`, `DeviceRequest`, `DeviceChanged`, `DeviceRevoked`, `ControlHello`).
+Stream<WsServerMessage> connectControlPush({
+  required String uri,
+  required String deviceId,
+  required String privateKeyPem,
+  required RsCancellationToken cancelToken,
+}) => RustLib.instance.api.crateApiWebrtcConnectControlPush(uri: uri, deviceId: deviceId, privateKeyPem: privateKeyPem, cancelToken: cancelToken);
+
 /// Connects to a zero-server public MQTT-over-WSS signaling channel.
 /// Every room frame is end-to-end encrypted with ChaCha20-Poly1305 before publishing.
 Stream<WsServerMessage> connectMqttChannel({
@@ -60,6 +92,11 @@ Stream<WsServerMessage> connectMqttChannel({
   cancelToken: cancelToken,
   onConnection: onConnection,
 );
+
+/// Wraps an owned writable file descriptor (for example an Android SAF document)
+/// so received chunks can be written without buffering the whole file in Dart.
+Future<RtcFileWriter> createFileWriter({required int fileDescriptor}) =>
+    RustLib.instance.api.crateApiWebrtcCreateFileWriter(fileDescriptor: fileDescriptor);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LsSignalingConnection>>
 abstract class LsSignalingConnection implements RustOpaqueInterface {
@@ -97,6 +134,15 @@ abstract class RtcFileSender implements RustOpaqueInterface {
   Future<void> send({required List<int> data});
 }
 
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RTCFileWriter>>
+abstract class RtcFileWriter implements RustOpaqueInterface {
+  Future<void> abort();
+
+  Future<void> finish();
+
+  Future<void> write({required List<int> data});
+}
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RTCReceiveController>>
 abstract class RtcReceiveController implements RustOpaqueInterface {
   Future<void> decline();
@@ -118,6 +164,15 @@ abstract class RtcReceiveController implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RTCSendController>>
 abstract class RtcSendController implements RustOpaqueInterface {
+  /// Explicitly signals that no more files will be sent so Rust flushes
+  /// and transmits the end-of-session delimiter immediately instead of
+  /// waiting for Dart GC to drop the controller.
+  Future<void> finish();
+
+  /// Returns the detected active connection route ("P2P 直连" or "TURN 中继")
+  /// once the WebRTC data channel has connected.
+  Future<String?> getConnectionRoute();
+
   Stream<RTCFileError> listenError();
 
   Future<Set<String>> listenSelectedFiles();
@@ -447,6 +502,36 @@ class WsClientRelayTextMessage {
           storeOffline == other.storeOffline;
 }
 
+class WsServerIceCandidateMessage {
+  final UuidValue peerId;
+  final String sessionId;
+  final String candidate;
+  final String? sdpMid;
+  final int? sdpMlineIndex;
+
+  const WsServerIceCandidateMessage({
+    required this.peerId,
+    required this.sessionId,
+    required this.candidate,
+    this.sdpMid,
+    this.sdpMlineIndex,
+  });
+
+  @override
+  int get hashCode => peerId.hashCode ^ sessionId.hashCode ^ candidate.hashCode ^ sdpMid.hashCode ^ sdpMlineIndex.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WsServerIceCandidateMessage &&
+          runtimeType == other.runtimeType &&
+          peerId == other.peerId &&
+          sessionId == other.sessionId &&
+          candidate == other.candidate &&
+          sdpMid == other.sdpMid &&
+          sdpMlineIndex == other.sdpMlineIndex;
+}
+
 @freezed
 sealed class WsServerMessage with _$WsServerMessage {
   const WsServerMessage._();
@@ -470,12 +555,38 @@ sealed class WsServerMessage with _$WsServerMessage {
   const factory WsServerMessage.answer(
     WsServerSdpMessage field0,
   ) = WsServerMessage_Answer;
+  const factory WsServerMessage.candidate(
+    WsServerIceCandidateMessage field0,
+  ) = WsServerMessage_Candidate;
   const factory WsServerMessage.relayText(
     WsServerRelayTextMessage field0,
   ) = WsServerMessage_RelayText;
   const factory WsServerMessage.error({
     required int code,
   }) = WsServerMessage_Error;
+  const factory WsServerMessage.configChanged({
+    required PlatformInt64 revision,
+  }) = WsServerMessage_ConfigChanged;
+  const factory WsServerMessage.deviceRequest({
+    required String requestId,
+    required String deviceId,
+    required String name,
+    required String platform,
+    required String code,
+    required PlatformInt64 expiresAt,
+  }) = WsServerMessage_DeviceRequest;
+  const factory WsServerMessage.deviceChanged({
+    required String deviceId,
+    required String status,
+    String? role,
+  }) = WsServerMessage_DeviceChanged;
+  const factory WsServerMessage.deviceRevoked({
+    required String deviceId,
+  }) = WsServerMessage_DeviceRevoked;
+  const factory WsServerMessage.controlHello({
+    required String serverId,
+    required PlatformInt64 revision,
+  }) = WsServerMessage_ControlHello;
 }
 
 class WsServerRelayTextMessage {

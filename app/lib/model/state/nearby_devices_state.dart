@@ -58,6 +58,75 @@ class NearbyDevicesState with NearbyDevicesStateMappable {
     }
     return merged.values.toList();
   }
+
+  /// Devices discovered on a specific signaling channel, preserving that channel's
+  /// exact [Device.signalingId] even when the same peer is present on multiple channels.
+  /// If a device is also reachable on the local network, its LAN address is merged in.
+  List<Device> publicDevicesForChannel(String channelConfigId) {
+    final List<Device> result = [];
+    for (final peerSet in signalingDevices.values) {
+      Device? matched;
+      for (final device in peerSet) {
+        if (device.channels.whereType<SignalingChannel>().any((c) => c.channelConfigId == channelConfigId)) {
+          matched = device;
+          break;
+        }
+      }
+      if (matched == null) {
+        continue;
+      }
+      final lanMatch = devices[matched.fingerprint];
+      final targetChannel = matched.channels.whereType<SignalingChannel>().firstWhere((c) => c.channelConfigId == channelConfigId);
+      if (lanMatch != null) {
+        result.add(
+          Device(
+            signalingId: matched.signalingId,
+            ip: lanMatch.ip,
+            version: matched.version,
+            port: lanMatch.port,
+            https: lanMatch.https,
+            fingerprint: matched.fingerprint,
+            alias: matched.alias,
+            deviceModel: matched.deviceModel,
+            deviceType: matched.deviceType,
+            download: lanMatch.download,
+            channels: [
+              targetChannel,
+              for (final ch in lanMatch.channels)
+                if (ch != targetChannel) ch,
+              for (final ch in matched.channels)
+                if (ch != targetChannel && !lanMatch.channels.contains(ch)) ch,
+            ],
+          ),
+        );
+      } else {
+        result.add(
+          matched.copyWith(
+            channels: [
+              targetChannel,
+              for (final ch in matched.channels)
+                if (ch != targetChannel) ch,
+            ],
+          ),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// Returns the live [Device.signalingId] for [fingerprint] on [channelConfigId], if present.
+  String? signalingIdForChannel(String fingerprint, String channelConfigId) {
+    final peerSet = signalingDevices[fingerprint];
+    if (peerSet == null) {
+      return null;
+    }
+    for (final device in peerSet) {
+      if (device.signalingId != null && device.channels.whereType<SignalingChannel>().any((c) => c.channelConfigId == channelConfigId)) {
+        return device.signalingId;
+      }
+    }
+    return null;
+  }
 }
 
 extension on Device {

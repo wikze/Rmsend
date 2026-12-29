@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:dart_mappable/dart_mappable.dart';
 import 'package:flutter/material.dart';
@@ -7,21 +6,26 @@ import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/model/persistence/favorite_device.dart';
 import 'package:localsend_app/model/state/server/receive_session_state.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
+import 'package:localsend_app/model/state/wan_transfer_state.dart';
 import 'package:localsend_app/pages/receive_page.dart';
+import 'package:localsend_app/pages/wan_progress_page.dart';
+import 'package:localsend_app/provider/network/wan_transfer_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/selection/selected_receiving_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
-import 'package:localsend_app/util/native/directories.dart';
+import 'package:localsend_app/util/native/channel/android_channel.dart';
+import 'package:localsend_app/util/native/incoming_file_saver.dart';
+import 'package:localsend_app/util/native/incoming_transfer_notification.dart';
 import 'package:localsend_isolates/model/dto/file_dto.dart' as dart_model;
+import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/model.dart';
 import 'package:localsend_isolates/rust/api/webrtc.dart';
-import 'package:localsend_isolates/util/content_uri_helper.dart';
+import 'package:localsend_isolates/util/file_size_helper.dart';
 import 'package:localsend_isolates/util/transfer_notification.dart';
 import 'package:logging/logging.dart';
-import 'package:path/path.dart' as p;
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
 import 'package:uuid/uuid.dart';
@@ -98,6 +102,10 @@ class WebRTCReceiveService extends ReduxNotifier<WebRTCReceiveState> {
       return;
     }
     _disposed = true;
+    unregisterIncomingTransferActions(_offer.sessionId);
+    if (!_decided) {
+      unawaited(cancelTransferLiveNotificationAndroid(notificationId: webrtcLiveNotificationId(_offer.sessionId)));
+    }
     _cancelStatusSub();
     try {
       _ref.dispose(provider as ReduxProvider<WebRTCReceiveService, WebRTCReceiveState>);
@@ -107,6 +115,7 @@ class WebRTCReceiveService extends ReduxNotifier<WebRTCReceiveState> {
   @override
   void dispose() {
     _disposed = true;
+    unregisterIncomingTransferActions(_offer.sessionId);
     _cancelStatusSub();
     super.dispose();
   }
@@ -128,10 +137,18 @@ class AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRec
   Future<WebRTCReceiveState> reduce() async {
     final RtcReceiveController controller;
     try {
-      controller = await state.connection.acceptOffer(
-        iceServers: notifier._channelConfig.toIceServers(),
-        offer: state.offer,
-        privateKey: notifier._webrtcPrivateKey,
+      // A long-lived offer prompt can outlive the WebSocket that delivered
+      // it. Resolve the live connection and retry once a reconnected one is
+      // ready instead of calling acceptOffer on the closed offer-time object.
+      controller = await sendViaCurrentSignalingConnection<RtcReceiveController>(
+        notifier._ref,
+        notifier._channelConfig.id,
+        (connection) => connection.acceptOffer(
+          iceServers: notifier._channelConfig.toIceServers(),
+          offer: state.offer,
+          privateKey: notifier._webrtcPrivateKey,
+        ),
+        operation: 'WebRTC acceptOffer',
       );
     } catch (e) {
       _logger.warning('Failed to accept WebRTC offer', e);
@@ -141,7 +158,10 @@ class AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRec
 
     notifier._cancelStatusSub();
     notifier._statusSub = controller.listenStatus().listen((status) {
-      if (notifier._disposed) {
+      if (status is RTCStatus_Error) {
+        _logger.warning('WebRTC receive status error: ${status.field0}');
+      }
+      if (notifier._disposed || notifier._decided) {
         return;
       }
       dispatch(_SetStatusAction(status));
@@ -183,6 +203,10 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
 
     final convertedFiles = files.map((e) => e.toFileDto()).toList();
     final filesById = {for (final f in convertedFiles) f.id: f};
+    final sessionId = state.offer.sessionId;
+    final liveNotificationId = webrtcLiveNotificationId(sessionId);
+    final summary = formatIncomingFileSummary(convertedFiles);
+    final senderAlias = state.offer.peer.alias;
 
     void popIfPossible() {
       if (notifier._pageClosed) {
@@ -194,19 +218,79 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
       }
     }
 
-    void startAccept(Map<String, String> selectedMap) {
+    void startAccept(Map<String, String> selectedMap, {bool closePrompt = true}) {
       if (notifier._decided || notifier._disposed) {
         return;
       }
       notifier._decided = true;
       notifier._receiving = true;
+      unregisterIncomingTransferActions(sessionId);
+      final selectedEntries = selectedMap.entries.where((e) => filesById.containsKey(e.key)).toList();
+      if (selectedEntries.isEmpty) {
+        unawaited(cancelTransferLiveNotificationAndroid(notificationId: liveNotificationId));
+        if (closePrompt) {
+          popIfPossible();
+        }
+        notifier._pageClosed = true;
+        unawaited(controller.decline());
+        notifier._disposeSelf();
+        return;
+      }
+      // The offer prompt has served its purpose. Close it immediately so the
+      // tap visibly does something; progress is shown by the WAN progress page
+      // (foreground) and Android Live Updates.
+      if (closePrompt) {
+        popIfPossible();
+      } else {
+        // Auto-save never opens the prompt, so there is no page to close.
+        notifier._pageClosed = true;
+      }
+      final names = selectedEntries.map((e) => e.value).join('、');
+      final wanSession = notifier._ref
+          .read(wanTransferProvider)
+          .createSession(
+            sessionId: sessionId,
+            direction: WanTransferDirection.receive,
+            peerAlias: senderAlias,
+            channelName: notifier._channelConfig.name,
+            phase: WanTransferPhase.preparing,
+            files: [
+              for (final entry in selectedEntries)
+                WanTransferFileState(
+                  id: entry.key,
+                  name: entry.value,
+                  size: filesById[entry.key]?.size ?? 0,
+                  fileType: filesById[entry.key]?.fileType ?? FileType.other,
+                ),
+            ],
+          );
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+      if (closePrompt || foreground) {
+        unawaited(Routerino.context.push(() => WanProgressPage(sessionId: sessionId)));
+      }
+      unawaited(
+        showTransferLiveNotificationAndroid(
+          notificationId: liveNotificationId,
+          sessionId: sessionId,
+          phase: 'progress',
+          title: '正在接收 · $senderAlias',
+          body: summary,
+          shortText: '0%',
+          progress: 0,
+        ),
+      );
       unawaited(
         _receiveSelectedFiles(
           controller: controller,
           selectedMap: selectedMap,
           filesById: filesById,
-          senderAlias: state.offer.peer.alias,
+          senderAlias: senderAlias,
+          sessionId: sessionId,
+          liveNotificationId: liveNotificationId,
+          namesSummary: names,
           ref: notifier._ref,
+          wanSession: wanSession,
           onStatus: (s) {
             if (!notifier._disposed) {
               dispatch(_SetStatusAction(s));
@@ -215,9 +299,6 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
               notifier._receiving = false;
               notifier._finished = true;
               notifier._cancelStatusSub();
-              if (s is RTCStatus_Finished && notifier._ref.read(settingsProvider).autoFinish) {
-                popIfPossible();
-              }
               if (notifier._pageClosed) {
                 notifier._disposeSelf();
               }
@@ -225,6 +306,27 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
           },
         ),
       );
+    }
+
+    void declineOffer({bool popPrompt = false}) {
+      if (notifier._disposed) {
+        return;
+      }
+      unregisterIncomingTransferActions(sessionId);
+      unawaited(cancelTransferLiveNotificationAndroid(notificationId: liveNotificationId));
+      if (popPrompt) {
+        popIfPossible();
+      }
+      notifier._pageClosed = true;
+      if (!notifier._decided) {
+        notifier._decided = true;
+        unawaited(controller.decline());
+        notifier._disposeSelf();
+        return;
+      }
+      if (notifier._finished || !notifier._receiving) {
+        notifier._disposeSelf();
+      }
     }
 
     final vm = ViewProvider((ref) {
@@ -249,18 +351,7 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
           final selectedMap = Map<String, String>.from(notifier._ref.read(selectedReceivingFilesProvider));
           startAccept(selectedMap);
         },
-        onDecline: () {
-          notifier._pageClosed = true;
-          if (!notifier._decided) {
-            notifier._decided = true;
-            unawaited(controller.decline());
-            notifier._disposeSelf();
-            return;
-          }
-          if (notifier._finished || !notifier._receiving) {
-            notifier._disposeSelf();
-          }
-        },
+        onDecline: () => declineOffer(),
         onClose: () {
           notifier._pageClosed = true;
           popIfPossible();
@@ -274,12 +365,29 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
     // ignore: use_build_context_synchronously
     Routerino.context.notifier(selectedReceivingFilesProvider).setFiles(convertedFiles);
 
-    if (notifier._shouldAutoAccept()) {
-      startAccept({for (final f in convertedFiles) f.id: f.fileName});
+    final autoAccept = notifier._shouldAutoAccept();
+    if (autoAccept) {
+      startAccept({for (final f in convertedFiles) f.id: f.fileName}, closePrompt: false);
+    } else {
+      registerIncomingTransferActions(
+        sessionId: sessionId,
+        onAccept: () => startAccept({for (final f in convertedFiles) f.id: f.fileName}),
+        onDecline: () => declineOffer(popPrompt: true),
+      );
+      unawaited(
+        showTransferLiveNotificationAndroid(
+          notificationId: liveNotificationId,
+          sessionId: sessionId,
+          phase: 'waiting',
+          title: '收到文件 · $senderAlias',
+          body: summary,
+          shortText: '收到文件',
+          showActions: true,
+        ),
+      );
+      // ignore: unawaited_futures, use_build_context_synchronously
+      Routerino.context.push(() => ReceivePage(vm));
     }
-
-    // ignore: unawaited_futures, use_build_context_synchronously
-    Routerino.context.push(() => ReceivePage(vm));
 
     return state.copyWith(
       controller: controller,
@@ -287,17 +395,34 @@ class _AcceptOfferAction extends AsyncReduxAction<WebRTCReceiveService, WebRTCRe
   }
 }
 
+class _ReceiveCancelled implements Exception {
+  const _ReceiveCancelled();
+}
+
 Future<void> _receiveSelectedFiles({
   required RtcReceiveController controller,
   required Map<String, String> selectedMap,
   required Map<String, dart_model.FileDto> filesById,
   required String senderAlias,
+  required String sessionId,
+  required int liveNotificationId,
+  required String namesSummary,
   required Ref ref,
+  required WanTransferSession wanSession,
   required void Function(RTCStatus) onStatus,
 }) async {
   var hadErrors = false;
   final notificationSessionId = 'webrtc-recv-${const Uuid().v4()}';
   var notificationStarted = false;
+  var lastLiveUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+  bool isCancelled() => wanSession.isCancelled || wanSession.isTerminal;
+
+  wanSession.onCancel = () {
+    try {
+      controller.dispose();
+    } catch (_) {}
+  };
+
   try {
     final latestSettings = ref.read(settingsProvider);
     final selectedIds = selectedMap.keys.toSet();
@@ -306,6 +431,10 @@ Future<void> _receiveSelectedFiles({
     final startTime = DateTime.now().millisecondsSinceEpoch;
 
     await controller.sendSelection(selection: selectedIds);
+    if (isCancelled()) {
+      throw const _ReceiveCancelled();
+    }
+    wanSession.setPhase(WanTransferPhase.transferring);
     onStatus(const RTCStatus.sending());
 
     try {
@@ -313,21 +442,35 @@ Future<void> _receiveSelectedFiles({
       notificationStarted = true;
     } catch (_) {}
 
-    final destinationDir = await _resolveWritableDestinationDir(latestSettings.destination);
+    final destinationDir = await resolveIncomingDestinationDirectory(latestSettings.destination);
 
     await for (final fileReceiver in controller.listenReceiving()) {
+      if (isCancelled()) {
+        throw const _ReceiveCancelled();
+      }
       final fileId = await fileReceiver.getFileId();
       final meta = filesById[fileId];
       final rawName = selectedMap[fileId] ?? meta?.fileName ?? 'file_$fileId';
       final safeName = _sanitizeFileName(rawName);
-      final savePath = await _findAvailablePath(destinationDir, safeName);
 
-      IOSink? sink;
+      IncomingFileHandle? target;
       try {
-        sink = File(savePath).openWrite();
+        target = await openIncomingFile(destinationDirectory: destinationDir, fileName: safeName);
+        if (isCancelled()) {
+          throw const _ReceiveCancelled();
+        }
+        var fileReceived = 0;
         await for (final chunk in fileReceiver.receive()) {
-          sink.add(chunk);
+          if (isCancelled()) {
+            throw const _ReceiveCancelled();
+          }
+          await target.add(chunk);
+          if (isCancelled()) {
+            throw const _ReceiveCancelled();
+          }
           receivedBytes += chunk.length;
+          fileReceived += chunk.length;
+          wanSession.reportProgress(receivedBytes, currentFileId: fileId, currentFileTransferredBytes: fileReceived);
           if (notificationStarted && TransferNotification.shouldUpdate) {
             try {
               TransferNotification.update(
@@ -339,10 +482,35 @@ Future<void> _receiveSelectedFiles({
               );
             } catch (_) {}
           }
+          // Update Android 16+ Live Update / HyperOS Super Island independently of
+          // TransferNotification because foreground service start can fail in background.
+          final now = DateTime.now();
+          if (now.difference(lastLiveUpdate) >= const Duration(milliseconds: 500)) {
+            lastLiveUpdate = now;
+            final pct = wanSession.value.progressPercent;
+            final speed = wanSession.value.speedBytesPerSec;
+            final speedText = speed != null && speed > 0 ? ' · ${speed.asReadableFileSize}/s' : '';
+            unawaited(
+              showTransferLiveNotificationAndroid(
+                notificationId: liveNotificationId,
+                sessionId: sessionId,
+                phase: 'progress',
+                title: '正在接收 · $senderAlias',
+                body: '$pct% · ${receivedBytes.asReadableFileSize} / ${totalBytes.asReadableFileSize}$speedText',
+                shortText: '$pct%',
+                progress: totalBytes > 0 ? pct : null,
+              ),
+            );
+          }
         }
-        await sink.flush();
-        await sink.close();
-        sink = null;
+        if (isCancelled()) {
+          throw const _ReceiveCancelled();
+        }
+        await target.finish();
+        final savePath = target.displayPath;
+        final savedName = target.fileName;
+        target = null;
+        wanSession.markFileSaved(fileId, savedPath: savePath, savedName: savedName);
 
         await controller.sendFileStatus(
           status: RTCSendFileResponse(id: fileId, success: true),
@@ -354,7 +522,7 @@ Future<void> _receiveSelectedFiles({
               .dispatchAsync(
                 AddHistoryEntryAction(
                   entryId: fileId,
-                  fileName: p.basename(savePath),
+                  fileName: savedName,
                   fileType: meta.fileType,
                   path: savePath,
                   savedToGallery: false,
@@ -365,12 +533,16 @@ Future<void> _receiveSelectedFiles({
                 ),
               );
         }
+      } on _ReceiveCancelled {
+        await target?.abort();
+        rethrow;
       } catch (e) {
+        await target?.abort();
+        if (isCancelled()) {
+          throw const _ReceiveCancelled();
+        }
         hadErrors = true;
         _logger.warning('Failed receiving WebRTC file $safeName', e);
-        if (sink != null) {
-          await sink.close();
-        }
         try {
           await controller.sendFileStatus(
             status: RTCSendFileResponse(id: fileId, success: false, error: e.toString()),
@@ -379,65 +551,81 @@ Future<void> _receiveSelectedFiles({
       }
     }
 
+    if (isCancelled()) {
+      throw const _ReceiveCancelled();
+    }
+    if (hadErrors) {
+      wanSession.fail('部分文件接收失败');
+    } else {
+      wanSession.complete();
+    }
+    unawaited(
+      showTransferLiveNotificationAndroid(
+        notificationId: liveNotificationId,
+        sessionId: sessionId,
+        phase: hadErrors ? 'error' : 'finished',
+        title: hadErrors ? '文件接收失败 · $senderAlias' : '文件接收完成 · $senderAlias',
+        body: hadErrors ? '部分文件接收失败' : namesSummary,
+      ),
+    );
     onStatus(hadErrors ? const RTCStatus.error('部分文件接收失败') : const RTCStatus.finished());
+  } on _ReceiveCancelled {
+    unawaited(
+      showTransferLiveNotificationAndroid(
+        notificationId: liveNotificationId,
+        sessionId: sessionId,
+        phase: 'error',
+        title: '传输已取消 · $senderAlias',
+        body: '已取消接收',
+      ),
+    );
+    onStatus(const RTCStatus.error('已取消接收'));
   } catch (e) {
     _logger.warning('WebRTC receive session error', e);
+    if (isCancelled()) {
+      // Cancellation while sendSelection/listenReceiving is still starting can
+      // surface as a disposed-controller error; normalize it to the same
+      // cancelled wording as the in-loop path instead of "接收失败".
+      unawaited(
+        showTransferLiveNotificationAndroid(
+          notificationId: liveNotificationId,
+          sessionId: sessionId,
+          phase: 'error',
+          title: '传输已取消 · $senderAlias',
+          body: '已取消接收',
+        ),
+      );
+      onStatus(const RTCStatus.error('已取消接收'));
+      return;
+    }
+    if (!wanSession.isTerminal) {
+      wanSession.fail(e.toString().replaceFirst(RegExp(r'^(Bad state: |Exception: |StateError: )'), ''));
+    }
+    unawaited(
+      showTransferLiveNotificationAndroid(
+        notificationId: liveNotificationId,
+        sessionId: sessionId,
+        phase: 'error',
+        title: '文件接收失败 · $senderAlias',
+        body: e.toString(),
+      ),
+    );
     onStatus(RTCStatus.error(e.toString()));
   } finally {
+    wanSession.onCancel = null;
     if (notificationStarted) {
       try {
         TransferNotification.stop(notificationSessionId);
       } catch (_) {}
     }
+    wanSession.markFlowDone();
   }
-}
-
-Future<String> _resolveWritableDestinationDir(String? configured) async {
-  if (configured != null && configured.isNotEmpty) {
-    var candidate = configured;
-    if (candidate.startsWith('content://')) {
-      final treePath = ContentUriHelper.getPathFromTreeUri(candidate);
-      if (treePath != null && treePath.startsWith('primary:')) {
-        candidate = '/storage/emulated/0/${treePath.substring('primary:'.length)}';
-      } else {
-        _logger.warning('Unsupported content URI destination for WebRTC receive ($configured); falling back to default directory.');
-        final fallback = await getDefaultDestinationDirectory();
-        await Directory(fallback).create(recursive: true);
-        return fallback;
-      }
-    }
-    try {
-      await Directory(candidate).create(recursive: true);
-      return candidate;
-    } catch (e) {
-      _logger.warning('Configured destination directory is not writable ($candidate); falling back to default directory.', e);
-    }
-  }
-  final fallback = await getDefaultDestinationDirectory();
-  await Directory(fallback).create(recursive: true);
-  return fallback;
 }
 
 String _sanitizeFileName(String raw) {
   final stripped = raw.replaceAll('\\', '/').split('/').where((seg) => seg.isNotEmpty && seg != '.' && seg != '..').join('_');
   final cleaned = stripped.replaceAll(RegExp(r'[<>:"|?*\x00-\x1f]'), '_').trim();
   return cleaned.isEmpty ? 'received_file' : cleaned;
-}
-
-Future<String> _findAvailablePath(String directory, String fileName) async {
-  final candidate = p.join(directory, fileName);
-  if (!await File(candidate).exists()) {
-    return candidate;
-  }
-  final ext = p.extension(fileName);
-  final base = p.basenameWithoutExtension(fileName);
-  for (var i = 1; i < 10000; i++) {
-    final next = p.join(directory, '$base ($i)$ext');
-    if (!await File(next).exists()) {
-      return next;
-    }
-  }
-  return p.join(directory, '${DateTime.now().millisecondsSinceEpoch}_$fileName');
 }
 
 class _SetStatusAction extends ReduxAction<WebRTCReceiveService, WebRTCReceiveState> {

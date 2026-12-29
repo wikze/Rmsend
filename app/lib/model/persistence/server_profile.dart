@@ -13,7 +13,10 @@ sealed class ServerUriParseResult {
 class PlainServerUri extends ServerUriParseResult {
   final ServerProfile profile;
 
-  const PlainServerUri(this.profile);
+  /// Optional one-time deployment claim code (present in `install.sh` import links).
+  final String? claimCode;
+
+  const PlainServerUri(this.profile, {this.claimCode});
 }
 
 class EncryptedServerUri extends ServerUriParseResult {
@@ -38,6 +41,24 @@ class ServerProfile {
   final String turnCredential;
   final int createdAtMs;
 
+  /// Remote instance `serverId` from `/.well-known/rmsend` (null for legacy profiles).
+  final String? serverId;
+
+  /// Registered control-plane device ID on this instance (this device's ID).
+  final String? deviceId;
+
+  /// Role on the remote instance: `owner`, `guest`, `pending`, or `null`/`legacy` for legacy profiles.
+  final String? role;
+
+  /// Last applied server configuration revision.
+  final int configRevision;
+
+  /// HTTP(S) entry URL (e.g. `https://1.2.3.4:3443`), used for control-plane calls.
+  final String? entryUrl;
+
+  /// Cached summary of remote channel IDs known to this profile.
+  final List<String> remoteChannelSummaries;
+
   const ServerProfile({
     required this.id,
     required this.name,
@@ -48,6 +69,12 @@ class ServerProfile {
     this.turnUsername = '',
     this.turnCredential = '',
     this.createdAtMs = 0,
+    this.serverId,
+    this.deviceId,
+    this.role,
+    this.configRevision = 0,
+    this.entryUrl,
+    this.remoteChannelSummaries = const [],
   });
 
   String get displayHost {
@@ -62,6 +89,10 @@ class ServerProfile {
 
   bool get hasTurn => turnUrl.trim().isNotEmpty;
 
+  bool get isControlPlaneOwner => serverId != null && role == 'owner' && deviceId != null;
+
+  bool get isControlPlaneManaged => serverId != null;
+
   ServerProfile copyWith({
     String? id,
     String? name,
@@ -72,6 +103,12 @@ class ServerProfile {
     String? turnUsername,
     String? turnCredential,
     int? createdAtMs,
+    String? serverId,
+    String? deviceId,
+    String? role,
+    int? configRevision,
+    String? entryUrl,
+    List<String>? remoteChannelSummaries,
   }) {
     return ServerProfile(
       id: id ?? this.id,
@@ -83,6 +120,42 @@ class ServerProfile {
       turnUsername: turnUsername ?? this.turnUsername,
       turnCredential: turnCredential ?? this.turnCredential,
       createdAtMs: createdAtMs ?? this.createdAtMs,
+      serverId: serverId ?? this.serverId,
+      deviceId: deviceId ?? this.deviceId,
+      role: role ?? this.role,
+      configRevision: configRevision ?? this.configRevision,
+      entryUrl: entryUrl ?? this.entryUrl,
+      remoteChannelSummaries: remoteChannelSummaries ?? this.remoteChannelSummaries,
+    );
+  }
+
+  /// Explicit copy helper for nullable fields where passing `null` must clear them.
+  ServerProfile copyWithNullable({
+    String? serverId,
+    bool clearServerId = false,
+    String? deviceId,
+    bool clearDeviceId = false,
+    String? role,
+    bool clearRole = false,
+    String? entryUrl,
+    bool clearEntryUrl = false,
+  }) {
+    return ServerProfile(
+      id: id,
+      name: name,
+      serverUrl: serverUrl,
+      serverToken: serverToken,
+      stunServers: stunServers,
+      turnUrl: turnUrl,
+      turnUsername: turnUsername,
+      turnCredential: turnCredential,
+      createdAtMs: createdAtMs,
+      serverId: clearServerId ? null : (serverId ?? this.serverId),
+      deviceId: clearDeviceId ? null : (deviceId ?? this.deviceId),
+      role: clearRole ? null : (role ?? this.role),
+      configRevision: configRevision,
+      entryUrl: clearEntryUrl ? null : (entryUrl ?? this.entryUrl),
+      remoteChannelSummaries: remoteChannelSummaries,
     );
   }
 
@@ -100,10 +173,57 @@ class ServerProfile {
     'id': id,
     ...toPayloadMap(),
     'createdAtMs': createdAtMs,
+    if (serverId != null) 'serverId': serverId,
+    if (deviceId != null) 'deviceId': deviceId,
+    if (role != null) 'role': role,
+    'configRevision': configRevision,
+    if (entryUrl != null) 'entryUrl': entryUrl,
+    if (remoteChannelSummaries.isNotEmpty) 'remoteChannelSummaries': remoteChannelSummaries,
   };
 
+  /// `serverUrl` is normalized to a `wss://...` WebSocket signaling URL.
+  /// Import links produced by `install.sh` use `https://...` entry URLs in `serverUrl`;
+  /// convert them to WebSocket and preserve the HTTPS origin in `entryUrl`.
+  /// Converts an HTTP(S) entry URL into its WebSocket signaling URL (`wss://host/rmsend/v1/ws`).
+  static String wsUrlFromEntry(String entryUrl) {
+    final uri = Uri.parse(entryUrl.trim());
+    final scheme = uri.scheme == 'https' ? 'wss' : 'ws';
+    final cleanPath = uri.path.replaceAll(RegExp(r'/+$'), '');
+    final wsPath = cleanPath.endsWith('/ws') ? cleanPath : (cleanPath.isEmpty ? '/rmsend/v1/ws' : '$cleanPath/rmsend/v1/ws');
+    return Uri(scheme: scheme, host: uri.host, port: uri.hasPort ? uri.port : null, path: wsPath).toString();
+  }
+
+  static String entryUrlFromWs(String wsUrl) {
+    final uri = Uri.parse(wsUrl.trim());
+    final scheme = uri.scheme == 'wss' ? 'https' : 'http';
+    final cleanPath = uri.path.replaceAll(RegExp(r'/+$'), '');
+    final basePath = cleanPath == '/rmsend/v1/ws' || cleanPath == '/v1/ws' ? '' : cleanPath;
+    return Uri(
+      scheme: scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: basePath.isEmpty ? null : basePath,
+    ).toString().replaceAll(RegExp(r'/+$'), '');
+  }
+
+  static String _normalizeWsUrl(String raw) {
+    final trimmed = raw.trim().replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.startsWith('https://')) {
+      final uri = Uri.parse(trimmed);
+      final p = uri.path;
+      final path = (p.isEmpty || p == '/') ? '/rmsend/v1/ws' : p;
+      return Uri(scheme: 'wss', host: uri.host, port: uri.hasPort ? uri.port : null, path: path).toString();
+    }
+    return trimmed;
+  }
+
   factory ServerProfile.fromJson(Map<String, dynamic> json) {
-    final serverUrl = (json['serverUrl'] as String?)?.trim() ?? '';
+    final rawServerUrl = (json['serverUrl'] as String?)?.trim() ?? '';
+    final rawEntryUrl = (json['entryUrl'] as String?)?.trim();
+    final inferredEntry = (rawEntryUrl != null && rawEntryUrl.isNotEmpty)
+        ? rawEntryUrl
+        : (rawServerUrl.startsWith('https://') ? rawServerUrl.replaceAll(RegExp(r'/+$'), '') : null);
+    final serverUrl = _normalizeWsUrl(rawServerUrl);
     if (!ChannelConfig.isValidServerUrl(serverUrl)) {
       throw const FormatException('Invalid serverUrl');
     }
@@ -127,6 +247,14 @@ class ServerProfile {
       turnUsername: ((json['turnUsername'] as String?) ?? '').trim(),
       turnCredential: (json['turnCredential'] as String?) ?? '',
       createdAtMs: createdRaw is num ? createdRaw.toInt() : 0,
+      serverId: (json['serverId'] as String?)?.trim().isNotEmpty == true ? (json['serverId'] as String).trim() : null,
+      deviceId: (json['deviceId'] as String?)?.trim().isNotEmpty == true ? (json['deviceId'] as String).trim() : null,
+      role: (json['role'] as String?)?.trim().isNotEmpty == true ? (json['role'] as String).trim() : null,
+      configRevision: json['configRevision'] is num ? (json['configRevision'] as num).toInt() : 0,
+      entryUrl: inferredEntry,
+      remoteChannelSummaries: json['remoteChannelSummaries'] is List
+          ? (json['remoteChannelSummaries'] as List).whereType<String>().toList()
+          : const [],
     );
   }
 
@@ -174,7 +302,8 @@ class ServerProfile {
         'id': _uuid.v4(),
         'createdAtMs': DateTime.now().millisecondsSinceEpoch,
       });
-      return PlainServerUri(profile);
+      final claimCode = (map['claimCode'] as String?)?.trim();
+      return PlainServerUri(profile, claimCode: (claimCode != null && claimCode.isNotEmpty) ? claimCode : null);
     } catch (_) {
       return null;
     }

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/model/persistence/channel_text_message.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/control_plane/device_identity_service.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
@@ -17,6 +18,7 @@ import 'package:localsend_app/provider/network/webrtc/file_fallback_service.dart
 import 'package:localsend_app/provider/network/webrtc/webrtc_receiver.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
+import 'package:localsend_app/provider/server_profiles_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
@@ -45,6 +47,98 @@ enum ChannelConnectionPhase {
   connected,
   authFailed,
   error,
+}
+
+/// Raised when a control frame could not be delivered because no fresh
+/// signaling connection became available in time. Its text is safe to show
+/// directly in the receiver UI.
+class SignalingConnectionUnavailableException implements Exception {
+  final String message;
+
+  const SignalingConnectionUnavailableException([this.message = '网络重连失败，请重试']);
+
+  @override
+  String toString() => message;
+}
+
+/// Thrown when waiting for a connection was deliberately interrupted because
+/// the caller cancelled (for example the user closed the receive prompt).
+class SignalingConnectionWaitCancelled implements Exception {
+  const SignalingConnectionWaitCancelled();
+
+  @override
+  String toString() => '已取消';
+}
+
+/// Sends one control-frame operation over the *current* signaling connection.
+///
+/// A connection object captured when an offer arrived becomes unusable after
+/// the channel loop reconnects. Instead of reusing it forever, this helper:
+///
+/// 1. waits until the channel is connected and has a connection object;
+/// 2. invokes [send] with that object;
+/// 3. if the send fails (for example because the socket was frozen and its
+///    Rust channel is already closed), ignores that connection and waits for
+///    a *new* connection before retrying.
+///
+/// It never retries the same failed connection object. A timeout surfaces as
+/// [SignalingConnectionUnavailableException] with a readable UI message.
+Future<T> sendViaCurrentSignalingConnection<T>(
+  Ref ref,
+  String channelConfigId,
+  Future<T> Function(LsSignalingConnection connection) send, {
+  String operation = 'control frame',
+  Duration timeout = const Duration(seconds: 10),
+  Duration pollInterval = const Duration(milliseconds: 100),
+  bool Function()? isCancelled,
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  LsSignalingConnection? failedConnection;
+  var failedAttempts = 0;
+
+  while (true) {
+    if (isCancelled?.call() ?? false) {
+      throw const SignalingConnectionWaitCancelled();
+    }
+
+    final signaling = ref.read(signalingProvider);
+    final connection = signaling.connections[channelConfigId];
+    final isConnected = signaling.statuses[channelConfigId]?.phase == ChannelConnectionPhase.connected;
+
+    if (connection != null && isConnected && !identical(connection, failedConnection)) {
+      try {
+        final result = await send(connection);
+        if (failedAttempts > 0) {
+          _logger.info(
+            'Signaling $operation succeeded after reconnect on channel=$channelConfigId '
+            'connection=#${identityHashCode(connection)} attempts=${failedAttempts + 1}',
+          );
+        }
+        return result;
+      } catch (e, st) {
+        failedConnection = connection;
+        failedAttempts++;
+        _logger.warning(
+          'Signaling $operation failed on channel=$channelConfigId '
+          'connection=#${identityHashCode(connection)} attempt=$failedAttempts; '
+          'waiting for a fresh connection',
+          e,
+          st,
+        );
+        // If the timeout already elapsed, fall through to the readable error
+        // below instead of spinning another loop iteration.
+      }
+    }
+
+    if (!DateTime.now().isBefore(deadline)) {
+      _logger.warning(
+        'Signaling $operation timed out on channel=$channelConfigId '
+        'failedAttempts=$failedAttempts reconnected=${failedConnection != null}',
+      );
+      throw const SignalingConnectionUnavailableException();
+    }
+    await Future<void>.delayed(pollInterval);
+  }
 }
 
 @MappableClass()
@@ -92,12 +186,28 @@ class _ActiveChannelLoop {
   });
 }
 
-final signalingProvider = ReduxProvider<SignalingService, SignalingState>((ref) {
-  return SignalingService(
-    persistence: ref.read(persistenceProvider),
-    ref: ref,
-  );
-});
+/// A resumed app may still have a non-null connection object whose socket was
+/// frozen. Treat a missing connection OR a non-connected phase as needing the
+/// debounced reconnect, and only look at enabled channels.
+bool signalingNeedsReconnectAfterResume(SignalingState current, Iterable<ChannelConfig> channels) {
+  for (final ch in channels) {
+    if (!ch.enabled) continue;
+    final status = current.statuses[ch.id]?.phase;
+    if (current.connections[ch.id] == null || status != ChannelConnectionPhase.connected) {
+      return true;
+    }
+  }
+  return false;
+}
+
+final signalingProvider = ReduxProvider<SignalingService, SignalingState>(
+  (ref) {
+    return SignalingService(
+      persistence: ref.read(persistenceProvider),
+      ref: ref,
+    );
+  },
+);
 
 class SignalingService extends ReduxNotifier<SignalingState> {
   final PersistenceService _persistence;
@@ -140,6 +250,22 @@ class SignalingService extends ReduxNotifier<SignalingState> {
     } catch (e) {
       _logger.warning('Failed to register connectivity listener for signaling', e);
     }
+  }
+
+  /// Called when the app returns to the foreground and after the background
+  /// receive service is (re)started. A frozen socket or a missed connectivity
+  /// callback can leave a channel disconnected without a new network event;
+  /// this gives the existing reconnect loop a nudge after a short debounce.
+  void scheduleResumeConnectionCheck() {
+    if (!webRTCEnabled) return;
+    _reconnectDebounce?.cancel();
+    _reconnectDebounce = Timer(const Duration(milliseconds: 600), () {
+      final channels = _ref.read(channelsProvider);
+      final current = _ref.read(signalingProvider);
+      if (!signalingNeedsReconnectAfterResume(current, channels)) return;
+      _logger.info('Signaling is not connected after resume; reconnecting enabled channels');
+      _ref.redux(signalingProvider).dispatch(ReconnectOnNetworkChangeAction());
+    });
   }
 
   @override
@@ -292,6 +418,10 @@ class SyncSignalingChannelsAction extends ReduxAction<SignalingService, Signalin
         signature: config.connectionSignature,
         cancelToken: cancelToken,
       );
+      // A new loop invalidates the connection snapshot of the previous one.
+      // Removing it here also closes the tiny window where a reconnected loop
+      // coexists with a stale connection still held in the state map.
+      nextConnections.remove(config.id);
       nextStatuses[config.id] = const ChannelConnectionStatus(phase: ChannelConnectionPhase.connecting);
       // ignore: discarded_futures
       global.dispatchAsync(_RunChannelLoopAction(config: config, cancelToken: cancelToken));
@@ -421,24 +551,54 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
         }
       }
 
-      final stream = config.transport == 'mqtt'
-          ? connectMqttChannel(
-              brokerUrls: config.serverUrl.trim().isNotEmpty ? [config.serverUrl.trim()] : const [],
-              info: info,
-              privateKey: activePrivateKey,
-              channelId: config.channelId.trim(),
-              password: config.password,
-              cancelToken: cancelToken,
-              onConnection: onConn,
-            )
-          : connectWithChannel(
-              uri: config.serverUrl.trim(),
-              info: info,
-              privateKey: activePrivateKey,
-              channel: channelAuth,
-              cancelToken: cancelToken,
-              onConnection: onConn,
-            );
+      Stream<WsServerMessage> buildStream({String? ownerDeviceId, String? ownerPrivateKeyPem}) {
+        if (config.transport == 'mqtt') {
+          return connectMqttChannel(
+            brokerUrls: config.serverUrl.trim().isNotEmpty ? [config.serverUrl.trim()] : const [],
+            info: info,
+            privateKey: activePrivateKey,
+            channelId: config.channelId.trim(),
+            password: config.password,
+            cancelToken: cancelToken,
+            onConnection: onConn,
+          );
+        }
+        if (ownerDeviceId != null && ownerPrivateKeyPem != null) {
+          return connectWithChannelOwner(
+            uri: config.serverUrl.trim(),
+            info: info,
+            privateKey: activePrivateKey,
+            channel: channelAuth,
+            ownerDeviceId: ownerDeviceId,
+            ownerDevicePrivateKeyPem: ownerPrivateKeyPem,
+            cancelToken: cancelToken,
+            onConnection: onConn,
+          );
+        }
+        return connectWithChannel(
+          uri: config.serverUrl.trim(),
+          info: info,
+          privateKey: activePrivateKey,
+          channel: channelAuth,
+          cancelToken: cancelToken,
+          onConnection: onConn,
+        );
+      }
+
+      String? ownerDeviceId;
+      String? ownerPrivateKeyPem;
+      if (config.serverManaged && config.serverProfileId != null) {
+        final profile = ref.read(serverProfilesProvider).where((p) => p.id == config.serverProfileId).firstOrNull;
+        if (profile != null && profile.isControlPlaneOwner && profile.deviceId != null) {
+          final pair = await DeviceIdentityService.standard().loadKeyPair(profile.id);
+          if (pair != null) {
+            ownerDeviceId = profile.deviceId;
+            ownerPrivateKeyPem = pair.privateKeyPem;
+          }
+        }
+      }
+
+      final stream = buildStream(ownerDeviceId: ownerDeviceId, ownerPrivateKeyPem: ownerPrivateKeyPem);
 
       try {
         ChannelConfig latestConfig() => ref.read(channelsProvider).firstWhereOrNull((c) => c.id == config.id) ?? config;
@@ -562,11 +722,20 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
               await _handleIncomingRelayText(ref, latestConfig(), relayed, ownFingerprint);
             case WsServerMessage_Answer():
               break;
+            case WsServerMessage_Candidate():
+              break;
             case WsServerMessage_Error(code: final code):
               _logger.warning('Signaling server error on channel ${config.name}: code=$code');
               if (code == 401 || code == 403) {
                 lastError = code == 401 ? '频道密码错误 (401)' : '服务器访问令牌错误 (403)';
               }
+            case WsServerMessage_ConfigChanged():
+            case WsServerMessage_DeviceRequest():
+            case WsServerMessage_DeviceChanged():
+            case WsServerMessage_DeviceRevoked():
+            case WsServerMessage_ControlHello():
+              // Control-plane notifications arrive via dedicated push WS; ignore on channel stream.
+              break;
           }
         }
       } catch (e) {
@@ -574,7 +743,16 @@ class _RunChannelLoopAction extends AsyncGlobalAction {
         _logger.warning('Signaling loop error on channel ${config.name}: $e');
       } finally {
         if (_isCurrentLoop(signalingService)) {
-          ref.redux(signalingProvider).dispatch(_RemoveConnectionAction(channelConfigId: config.id));
+          ref
+              .redux(signalingProvider)
+              .dispatch(
+                RemoveSignalingConnectionAction(
+                  channelConfigId: config.id,
+                  // Identity guard: a late failure of an old loop must never
+                  // remove a connection installed by a newer generation.
+                  expectedConnection: connection,
+                ),
+              );
         }
         ref.redux(nearbyDevicesProvider).dispatch(UnregisterChannelSignalingDevicesAction(config.id));
       }
@@ -697,18 +875,28 @@ class _SetConnectionAction extends ReduxAction<SignalingService, SignalingState>
   );
 }
 
-class _RemoveConnectionAction extends ReduxAction<SignalingService, SignalingState> {
+/// Removes a channel's signaling connection only if it is the expected object.
+/// A late failure of an older connection generation must not clear the fresh
+/// connection installed by the current loop.
+class RemoveSignalingConnectionAction extends ReduxAction<SignalingService, SignalingState> {
   final String channelConfigId;
+  final LsSignalingConnection? expectedConnection;
 
-  _RemoveConnectionAction({required this.channelConfigId});
+  RemoveSignalingConnectionAction({required this.channelConfigId, this.expectedConnection});
 
   @override
-  SignalingState reduce() => state.copyWith(
-    connections: {
-      for (final entry in state.connections.entries)
-        if (entry.key != channelConfigId) entry.key: entry.value,
-    },
-  );
+  SignalingState reduce() {
+    final current = state.connections[channelConfigId];
+    if (expectedConnection != null && !identical(current, expectedConnection)) {
+      return state;
+    }
+    return state.copyWith(
+      connections: {
+        for (final entry in state.connections.entries)
+          if (entry.key != channelConfigId) entry.key: entry.value,
+      },
+    );
+  }
 }
 
 /// Broadcasts (or unicasts when [targetSignalingId] is set) the latest display name
@@ -718,7 +906,7 @@ Future<void> broadcastChannelRename(
   ChannelConfig config, {
   String? targetSignalingId,
 }) async {
-  if (config.nameUpdatedAt <= 0 || config.name.trim().isEmpty) {
+  if (config.serverManaged || config.nameUpdatedAt <= 0 || config.name.trim().isEmpty) {
     return;
   }
   final signalingState = ref.read(signalingProvider);

@@ -1,4 +1,4 @@
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use tokio::sync::mpsc;
 
 /// Converts a stream of Bytes into a stream of Vec<u8>.
@@ -7,25 +7,23 @@ use tokio::sync::mpsc;
 pub(crate) async fn buffer_receiver(
     mut rx_input: mpsc::Receiver<Bytes>,
 ) -> mpsc::Receiver<Vec<u8>> {
-    const BUFFER_SIZE: usize = 1024 * 1024; // 1 MB
-    let mut buffer = BytesMut::with_capacity(BUFFER_SIZE);
+    const BUFFER_SIZE: usize = 256 * 1024; // 256 KiB
+    let mut buffer = Vec::with_capacity(BUFFER_SIZE);
 
-    let (tx, rx) = mpsc::channel(1);
+    let (tx, rx) = mpsc::channel(16);
 
     tokio::spawn(async move {
         while let Some(data) = rx_input.recv().await {
             buffer.extend_from_slice(&data);
 
             if buffer.len() >= BUFFER_SIZE {
-                let data = buffer.to_vec();
-                buffer.clear();
+                let data = std::mem::replace(&mut buffer, Vec::with_capacity(BUFFER_SIZE));
                 tx.send(data).await?;
             }
         }
 
         if !buffer.is_empty() {
-            let data = buffer.to_vec();
-            tx.send(data).await?;
+            tx.send(buffer).await?;
         }
 
         Ok::<(), anyhow::Error>(())

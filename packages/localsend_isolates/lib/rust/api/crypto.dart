@@ -17,6 +17,14 @@ Future<void> verifyCert({required String cert, required String publicKey}) =>
 
 Future<KeyPair> generateKeyPair() => RustLib.instance.api.crateApiCryptoGenerateKeyPair();
 
+/// Signs arbitrary bytes with an Ed25519 PKCS#8 PEM private key. Returns raw 64-byte signature.
+Future<Uint8List> signMessage({required String privateKey, required List<int> message}) =>
+    RustLib.instance.api.crateApiCryptoSignMessage(privateKey: privateKey, message: message);
+
+/// Verifies a raw Ed25519 signature over `message` using an SPKI PEM public key.
+Future<bool> verifyMessage({required String publicKey, required List<int> message, required List<int> signature}) =>
+    RustLib.instance.api.crateApiCryptoVerifyMessage(publicKey: publicKey, message: message, signature: signature);
+
 /// Generates a new device identity: an RSA-2048 key pair and a self-signed
 /// certificate whose SHA-256 fingerprint identifies the device.
 Future<SecurityContext> generateSecurityContext() => RustLib.instance.api.crateApiCryptoGenerateSecurityContext();
@@ -62,6 +70,52 @@ Future<String> encryptServerConfig({required String password, required String pl
 /// Decrypts an encrypted server profile JSON payload produced by [encrypt_server_config].
 Future<String> decryptServerConfig({required String password, required String encoded}) =>
     RustLib.instance.api.crateApiCryptoDecryptServerConfig(password: password, encoded: encoded);
+
+/// Encrypts a binary streaming relay chunk with ChaCha20-Poly1305.
+Future<Uint8List> encryptRelayChunk({
+  required List<int> key,
+  required List<int> noncePrefix,
+  required BigInt chunkIndex,
+  required String aad,
+  required List<int> plaintext,
+}) =>
+    RustLib.instance.api.crateApiCryptoEncryptRelayChunk(key: key, noncePrefix: noncePrefix, chunkIndex: chunkIndex, aad: aad, plaintext: plaintext);
+
+/// Encrypts 1..N consecutive 256 KiB blocks of `plaintext` into wire-ready
+/// binary relay frames (`[u32 big-endian ciphertext length][ciphertext + tag]`).
+///
+/// `firstChunkIndex` is the chunk index of the first block. The returned bytes
+/// can be written to the relay request as-is; batching cuts Dart<->Rust calls
+/// by up to four times compared with [encrypt_relay_chunk] while keeping the
+/// wire format identical. Empty plaintext returns an empty buffer.
+Future<Uint8List> encryptRelayFrames({
+  required List<int> key,
+  required List<int> noncePrefix,
+  required BigInt firstChunkIndex,
+  required String aad,
+  required List<int> plaintext,
+}) => RustLib.instance.api.crateApiCryptoEncryptRelayFrames(
+  key: key,
+  noncePrefix: noncePrefix,
+  firstChunkIndex: firstChunkIndex,
+  aad: aad,
+  plaintext: plaintext,
+);
+
+/// Decrypts a binary streaming relay chunk produced by [encrypt_relay_chunk].
+Future<Uint8List> decryptRelayChunk({
+  required List<int> key,
+  required List<int> noncePrefix,
+  required BigInt chunkIndex,
+  required String aad,
+  required List<int> ciphertext,
+}) => RustLib.instance.api.crateApiCryptoDecryptRelayChunk(
+  key: key,
+  noncePrefix: noncePrefix,
+  chunkIndex: chunkIndex,
+  aad: aad,
+  ciphertext: ciphertext,
+);
 
 class KeyPair {
   final String privateKey;

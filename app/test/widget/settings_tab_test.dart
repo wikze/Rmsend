@@ -39,6 +39,12 @@ class _FakePersistenceService extends Fake implements PersistenceService {
   List<ChannelConfig> channels = const [];
 
   @override
+  bool isBackgroundReceiveEnabled() => false;
+
+  @override
+  Future<void> setBackgroundReceiveEnabled(bool enabled) async {}
+
+  @override
   bool getAdvancedSettingsEnabled() => advancedSettings;
 
   @override

@@ -98,6 +98,27 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
     _$serverProfileId,
     opt: true,
   );
+  static int _$revision(ChannelConfig v) => v.revision;
+  static const Field<ChannelConfig, int> _f$revision = Field(
+    'revision',
+    _$revision,
+    opt: true,
+    def: 0,
+  );
+  static int _$keyVersion(ChannelConfig v) => v.keyVersion;
+  static const Field<ChannelConfig, int> _f$keyVersion = Field(
+    'keyVersion',
+    _$keyVersion,
+    opt: true,
+    def: 0,
+  );
+  static bool _$serverManaged(ChannelConfig v) => v.serverManaged;
+  static const Field<ChannelConfig, bool> _f$serverManaged = Field(
+    'serverManaged',
+    _$serverManaged,
+    opt: true,
+    def: false,
+  );
   static String _$transport(ChannelConfig v) => v.transport;
   static const Field<ChannelConfig, String> _f$transport = Field(
     'transport',
@@ -128,6 +149,9 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
     #turnUsername: _f$turnUsername,
     #turnCredential: _f$turnCredential,
     #serverProfileId: _f$serverProfileId,
+    #revision: _f$revision,
+    #keyVersion: _f$keyVersion,
+    #serverManaged: _f$serverManaged,
     #transport: _f$transport,
     #nameUpdatedAt: _f$nameUpdatedAt,
   };
@@ -147,6 +171,9 @@ class ChannelConfigMapper extends ClassMapperBase<ChannelConfig> {
       turnUsername: data.dec(_f$turnUsername),
       turnCredential: data.dec(_f$turnCredential),
       serverProfileId: data.dec(_f$serverProfileId),
+      revision: data.dec(_f$revision),
+      keyVersion: data.dec(_f$keyVersion),
+      serverManaged: data.dec(_f$serverManaged),
       transport: data.dec(_f$transport),
       nameUpdatedAt: data.dec(_f$nameUpdatedAt),
     );
@@ -229,6 +256,9 @@ abstract class ChannelConfigCopyWith<$R, $In extends ChannelConfig, $Out>
     String? turnUsername,
     String? turnCredential,
     String? serverProfileId,
+    int? revision,
+    int? keyVersion,
+    bool? serverManaged,
     String? transport,
     int? nameUpdatedAt,
   });
@@ -265,6 +295,9 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
     String? turnUsername,
     String? turnCredential,
     Object? serverProfileId = $none,
+    int? revision,
+    int? keyVersion,
+    bool? serverManaged,
     String? transport,
     int? nameUpdatedAt,
   }) => $apply(
@@ -282,6 +315,9 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
       if (turnUsername != null) #turnUsername: turnUsername,
       if (turnCredential != null) #turnCredential: turnCredential,
       if (serverProfileId != $none) #serverProfileId: serverProfileId,
+      if (revision != null) #revision: revision,
+      if (keyVersion != null) #keyVersion: keyVersion,
+      if (serverManaged != null) #serverManaged: serverManaged,
       if (transport != null) #transport: transport,
       if (nameUpdatedAt != null) #nameUpdatedAt: nameUpdatedAt,
     }),
@@ -301,6 +337,9 @@ class _ChannelConfigCopyWithImpl<$R, $Out>
     turnUsername: data.get(#turnUsername, or: $value.turnUsername),
     turnCredential: data.get(#turnCredential, or: $value.turnCredential),
     serverProfileId: data.get(#serverProfileId, or: $value.serverProfileId),
+    revision: data.get(#revision, or: $value.revision),
+    keyVersion: data.get(#keyVersion, or: $value.keyVersion),
+    serverManaged: data.get(#serverManaged, or: $value.serverManaged),
     transport: data.get(#transport, or: $value.transport),
     nameUpdatedAt: data.get(#nameUpdatedAt, or: $value.nameUpdatedAt),
   );

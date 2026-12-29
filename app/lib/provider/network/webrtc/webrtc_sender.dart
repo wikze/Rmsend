@@ -1,27 +1,35 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/model/state/wan_transfer_state.dart';
+import 'package:localsend_app/pages/wan_progress_page.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
+import 'package:localsend_app/provider/network/wan_transfer_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/direct_relay_service.dart';
 import 'package:localsend_app/provider/network/webrtc/file_fallback_service.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_app/util/native/cross_file_reader.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/rust/api/model.dart' as rust_model;
 import 'package:localsend_isolates/rust/api/webrtc.dart';
 import 'package:localsend_isolates/util/file_size_helper.dart';
 import 'package:localsend_isolates/util/transfer_notification.dart';
+import 'package:logging/logging.dart';
 import 'package:mime/mime.dart';
 import 'package:refena_flutter/refena_flutter.dart';
+import 'package:routerino/routerino.dart';
 import 'package:uuid/uuid.dart';
 
+final _logger = Logger('WebRTCSender');
 const _uuid = Uuid();
-const _sendChunkSize = 64 * 1024; // 64 KiB
+const _sendChunkSize = 256 * 1024; // 256 KiB
 
 /// Formats remaining transfer time in concise Chinese for WebRTC progress display.
 String formatWebRtcEta(int remainingSeconds) {
@@ -62,8 +70,13 @@ String formatWebRtcTransferStats({
 /// instead of failing with `No route to host` when switching to 5G or hotspots.
 Future<bool> isDeviceLanReachable(
   Device device, {
-  Duration timeout = const Duration(milliseconds: 800),
+  Duration timeout = const Duration(milliseconds: 350),
 }) async {
+  // QA override: exercise the WAN/relay path even when both devices still
+  // share a LAN or hotspot (for example while testing Android SAF receives).
+  if (Platform.environment['RMSEND_FORCE_SIGNALING'] == '1') {
+    return false;
+  }
   final ip = device.ip;
   if (ip == null || ip.isEmpty || device.port <= 0) {
     return false;
@@ -78,15 +91,30 @@ Future<bool> isDeviceLanReachable(
   }
 }
 
-/// Sends [files] to a remote [target] discovered on a signaling channel using WebRTC.
+String _friendlyError(Object error) {
+  return error.toString().replaceFirst(RegExp(r'^(Bad state: |Exception: |StateError: |TimeoutException after [0-9:.]+: )'), '');
+}
+
+/// Sends [files] to a remote [target] discovered on a signaling channel using
+/// the WAN transport stack (direct relay, WebRTC P2P/TURN, small-file fallback).
 Future<void> sendFilesViaWebRTC({
   required BuildContext context,
   required Ref ref,
   required Device target,
   required List<CrossFile> files,
+  String? preferredChannelConfigId,
 }) async {
-  final signalingChannel = target.channels.whereType<SignalingChannel>().firstOrNull;
-  if (signalingChannel == null || target.signalingId == null) {
+  final signalingState = ref.read(signalingProvider);
+  final nearbyState = ref.read(nearbyDevicesProvider);
+  final signalingChannels = target.channels.whereType<SignalingChannel>().toList();
+  final signalingChannel =
+      (preferredChannelConfigId != null ? signalingChannels.firstWhereOrNull((c) => c.channelConfigId == preferredChannelConfigId) : null) ??
+      signalingChannels.firstWhereOrNull((c) => signalingState.connections.containsKey(c.channelConfigId)) ??
+      signalingChannels.firstOrNull;
+  final resolvedTargetSignalingId = signalingChannel != null
+      ? (nearbyState.signalingIdForChannel(target.fingerprint, signalingChannel.channelConfigId) ?? target.signalingId)
+      : target.signalingId;
+  if (signalingChannel == null || resolvedTargetSignalingId == null) {
     if (context.mounted) {
       context.showSnackBar('未找到该设备的公网频道信息');
     }
@@ -95,7 +123,6 @@ Future<void> sendFilesViaWebRTC({
 
   final channels = ref.read(channelsProvider);
   final channelConfig = channels.firstWhereOrNull((c) => c.id == signalingChannel.channelConfigId);
-  final signalingState = ref.read(signalingProvider);
   final connection = signalingState.connections[signalingChannel.channelConfigId];
   final privateKey = signalingState.webrtcPrivateKey;
 
@@ -140,10 +167,21 @@ Future<void> sendFilesViaWebRTC({
   }
 
   final fileMap = <String, CrossFile>{};
+  final fileStates = <WanTransferFileState>[];
   final rustFiles = <rust_model.FileDto>[];
   for (final file in files) {
     final id = _uuid.v4();
     fileMap[id] = file;
+    fileStates.add(
+      WanTransferFileState(
+        id: id,
+        name: file.name,
+        size: file.size,
+        fileType: file.fileType,
+        thumbnail: file.thumbnail,
+        sourcePath: file.path,
+      ),
+    );
     final mimeType = lookupMimeType(file.name) ?? 'application/octet-stream';
     rustFiles.add(
       rust_model.FileDto(
@@ -158,37 +196,30 @@ Future<void> sendFilesViaWebRTC({
     );
   }
 
-  final session = _WebRTCSendSession(
-    const _WebRTCSendUiState(
-      label: '正在建立 P2P 连接...',
-      progress: 0,
-      done: false,
-    ),
-  );
-
-  unawaited(
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => _WebRTCSendProgressDialog(
-        targetAlias: target.alias,
+  final wanSession = ref
+      .read(wanTransferProvider)
+      .createSession(
+        direction: WanTransferDirection.send,
+        peerAlias: target.alias,
         channelName: channelConfig.name,
-        session: session,
-      ),
-    ).whenComplete(session.markDialogClosed),
-  );
+        phase: WanTransferPhase.preparing,
+        files: fileStates,
+      );
 
+  if (context.mounted) {
+    unawaited(context.push(() => WanProgressPage(sessionId: wanSession.id)));
+  }
   unawaited(
     _runSendFlow(
       ref: ref,
       connection: connection,
       channelConfig: channelConfig,
-      targetSignalingId: target.signalingId!,
+      targetSignalingId: resolvedTargetSignalingId,
       privateKey: privateKey,
       rustFiles: rustFiles,
       fileMap: fileMap,
       totalBytes: totalBytes,
-      session: session,
+      session: wanSession,
     ),
   );
 }
@@ -202,27 +233,34 @@ Future<void> _runSendFlow({
   required List<rust_model.FileDto> rustFiles,
   required Map<String, CrossFile> fileMap,
   required int totalBytes,
-  required _WebRTCSendSession session,
+  required WanTransferSession session,
 }) async {
   StreamSubscription<RTCStatus>? statusSub;
   StreamSubscription<RTCFileError>? errorSub;
   final notificationSessionId = 'webrtc-send-${_uuid.v4()}';
   var notificationStarted = false;
   int? transferStartMs;
-  var lastUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   var p2pEstablished = false;
   var declinedOrPinFailed = false;
   var fallbackTriggered = false;
+  Future<void>? fallbackFuture;
+  CrossFileChunkReader? activeReader;
   final statusDone = Completer<void>();
+  final finishedCompleter = Completer<void>();
+  RtcSendController? activeController;
   String? lastStatusError;
 
+  bool isCancelled() => session.isCancelled;
+  bool isStopped() => session.isCancelled || session.isTerminal;
+
   Future<void> trySmallFileFallbackOrFail(String reason) async {
-    if (fallbackTriggered || session.cancelled || session.isDone) {
+    if (fallbackTriggered || isCancelled() || session.isTerminal) {
       return;
     }
     fallbackTriggered = true;
     if (totalBytes <= maxSignalingFileFallbackBytes) {
-      session.updateWith(label: 'P2P 直连失败，正在通过加密信令托底发送 (≤2MB)...', progress: 0);
+      session.setRoute('加密信令托底');
+      session.setPhase(WanTransferPhase.transferring);
       try {
         final e2eKey = ref.read(signalingProvider).channelE2eKeys[channelConfig.id];
         await ref
@@ -233,53 +271,40 @@ Future<void> _runSendFlow({
               e2eKey: e2eKey,
               targetSignalingId: targetSignalingId,
               files: fileMap.values.toList(),
+              cancelFuture: session.cancelFuture,
               onProgress: (fileName, sent, total) {
-                session.updateWith(
-                  label: '信令托底发送：$fileName',
-                  progress: (sent / (total > 0 ? total : 1)).clamp(0.0, 1.0),
-                  statsText: formatWebRtcTransferStats(sentBytes: sent, totalBytes: total),
-                );
+                if (isCancelled() || session.isTerminal) {
+                  return;
+                }
+                final fileId = fileMap.entries.firstWhereOrNull((e) => e.value.name == fileName)?.key;
+                session.reportProgress(sent, currentFileId: fileId);
               },
-              isCancelled: () => session.cancelled,
+              isCancelled: () => isCancelled(),
             );
-        if (!session.cancelled && !session.isDone) {
-          session.update(
-            _WebRTCSendUiState(
-              label: '发送完成（加密信令托底）',
-              progress: 1,
-              done: true,
-              statsText: formatWebRtcTransferStats(sentBytes: totalBytes, totalBytes: totalBytes),
-            ),
-          );
+        if (!isCancelled() && !session.isTerminal) {
+          session.complete();
         }
       } catch (fallbackErr) {
-        if (!session.cancelled && !session.isDone) {
-          session.update(
-            _WebRTCSendUiState(
-              label: 'P2P 与信令托底均失败：$fallbackErr',
-              progress: session.currentProgress,
-              done: true,
-              isError: true,
-            ),
-          );
+        if (!isCancelled() && !session.isTerminal) {
+          if (fallbackErr is CrossFileReadException) {
+            // Local source errors are actionable on their own; do not bury
+            // them behind a generic P2P failure chain.
+            _logger.warning('Local file read failed during signaling fallback send', fallbackErr);
+            session.fail(fallbackErr.toString());
+          } else {
+            session.fail('P2P（$reason）与信令托底（${_friendlyError(fallbackErr)}）均失败');
+          }
         }
       }
     } else {
-      session.update(
-        _WebRTCSendUiState(
-          label:
-              'P2P 打洞/中继失败（$reason），文件超过 2MB 托底上限。'
-              '建议同 Wi-Fi 局域网直连；若使用自建 TURN，请确认 UDP 3478、UDP 49152-49352 与 external-ip 配置正确，且频道已填入 TURN 凭据。',
-          progress: session.currentProgress,
-          done: true,
-          isError: true,
-        ),
+      session.fail(
+        'P2P 打洞/中继失败（$reason），文件超过 2MB 托底上限。'
+        '建议同 Wi-Fi 局域网直连；若使用自建 TURN，请确认 UDP 3478、UDP 49152-49352 与 external-ip 配置正确，且频道已填入 TURN 凭据。',
       );
     }
   }
 
-  void updateTransferProgress(String fileName, int sentBytes, int denom, {bool force = false}) {
-    final now = DateTime.now();
+  void updateTransferProgress(String fileId, int sentBytes, int denom) {
     if (notificationStarted && TransferNotification.shouldUpdate) {
       try {
         TransferNotification.update(
@@ -291,65 +316,133 @@ Future<void> _runSendFlow({
         );
       } catch (_) {}
     }
-    if (!force && now.difference(lastUiUpdate) < const Duration(milliseconds: 150)) {
+    if (isCancelled() || session.isTerminal) {
       return;
     }
-    lastUiUpdate = now;
-    final elapsedMs = now.millisecondsSinceEpoch - (transferStartMs ?? now.millisecondsSinceEpoch);
-    final int? speed = (elapsedMs >= 300 && sentBytes >= _sendChunkSize) ? (1000 * sentBytes) ~/ elapsedMs : null;
-    session.updateWith(
-      label: '正在发送：$fileName',
-      progress: (sentBytes / denom).clamp(0.0, 1.0),
-      statsText: formatWebRtcTransferStats(
-        sentBytes: sentBytes,
-        totalBytes: denom,
-        speedBytesPerSec: speed,
-      ),
+    session.reportProgress(sentBytes, currentFileId: fileId);
+  }
+
+  void refreshRoute(RtcSendController controller) {
+    unawaited(
+      controller
+          .getConnectionRoute()
+          .then((route) {
+            if (route != null && route.isNotEmpty && !session.isTerminal) {
+              session.setRoute(route);
+            }
+          })
+          .catchError((Object _) {}),
     );
   }
 
   try {
+    // Direct encrypted binary relay over the user's own signaling server for
+    // files within the user-configurable threshold (default 32 MB).
+    final directRelayMaxMb = ref.read(persistenceProvider).getWanDirectRelayMaxMb();
+    if (channelConfig.transport == 'ws' && directRelayMaxMb > 0 && totalBytes <= directRelayMaxMb * 1024 * 1024) {
+      transferStartMs = DateTime.now().millisecondsSinceEpoch;
+      try {
+        final e2eKey = ref.read(signalingProvider).channelE2eKeys[channelConfig.id];
+        await ref
+            .read(directRelayProvider)
+            .sendFilesViaDirectRelay(
+              connection: connection,
+              channelConfig: channelConfig,
+              e2eKey: e2eKey,
+              targetSignalingId: targetSignalingId,
+              files: fileMap.values.toList(),
+              tid: session.id,
+              session: session,
+            );
+        return;
+      } on DirectRelayDeclinedException {
+        if (!isCancelled() && !session.isTerminal) {
+          session.fail('对方已拒绝接收');
+        }
+        return;
+      } on DirectRelayUnsupportedException catch (e) {
+        _logger.info('Direct relay unavailable, falling back to WebRTC: $e');
+        if (isStopped()) {
+          return;
+        }
+        transferStartMs = null;
+        session.setRoute(null);
+        session.setPhase(WanTransferPhase.connecting);
+      } on CrossFileReadException catch (e) {
+        _logger.warning('Local file read failed during direct relay send', e);
+        if (!isCancelled() && !session.isTerminal) {
+          session.fail(e.toString());
+        }
+        return;
+      } catch (e) {
+        if (!isCancelled() && !session.isTerminal) {
+          _logger.warning('Direct relay send failed', e);
+          session.fail(_friendlyError(e));
+        }
+        return;
+      }
+    }
+
+    session.setPhase(WanTransferPhase.connecting);
     final controller = await connection.sendOffer(
       iceServers: channelConfig.toIceServers(),
       target: UuidValue.fromString(targetSignalingId),
       privateKey: privateKey,
       files: rustFiles,
     );
-
-    if (session.cancelled) {
+    activeController = controller;
+    session.onCancel = () {
+      final reader = activeReader;
+      if (reader != null) {
+        // Wake a pending nextChunk() on a slow content:// provider so the
+        // send loop can unwind and release the connection promptly.
+        unawaited(reader.cancel());
+      }
+      try {
+        controller.dispose();
+      } catch (_) {}
+    };
+    if (isStopped()) {
       return;
     }
+    refreshRoute(controller);
 
     statusSub = controller.listenStatus().listen(
       (status) {
-        if (session.cancelled) {
+        if (isCancelled() || session.isTerminal) {
           return;
         }
         switch (status) {
           case RTCStatus_SdpExchanged():
-            session.updateWith(label: '已交换连接信息，正在打洞/中继...');
+            session.setPhase(WanTransferPhase.connecting);
           case RTCStatus_Connected():
             p2pEstablished = true;
-            session.updateWith(label: '已连接，等待对方确认接收...');
+            refreshRoute(controller);
+            if (session.value.phase != WanTransferPhase.waitingAccept) {
+              session.setPhase(WanTransferPhase.waitingAccept);
+            }
           case RTCStatus_PinRequired():
-            session.updateWith(label: '需要验证 PIN...');
+            break;
           case RTCStatus_TooManyAttempts():
             declinedOrPinFailed = true;
-            session.update(const _WebRTCSendUiState(label: 'PIN 错误次数过多', progress: 0, done: true, isError: true));
+            session.fail('PIN 错误次数过多');
           case RTCStatus_Declined():
             declinedOrPinFailed = true;
-            session.update(const _WebRTCSendUiState(label: '对方已拒绝接收', progress: 0, done: true));
+            session.fail('对方已拒绝接收');
           case RTCStatus_Sending():
             p2pEstablished = true;
-            session.updateWith(label: '正在发送文件...');
+            refreshRoute(controller);
+            session.setPhase(WanTransferPhase.transferring);
           case RTCStatus_Finished():
-            session.update(const _WebRTCSendUiState(label: '发送完成', progress: 1, done: true));
+            if (!finishedCompleter.isCompleted) {
+              finishedCompleter.complete();
+            }
           case RTCStatus_Error(field0: final err):
             lastStatusError = err;
             if (!p2pEstablished && !declinedOrPinFailed) {
-              unawaited(trySmallFileFallbackOrFail(err));
+              fallbackFuture ??= trySmallFileFallbackOrFail(err);
             } else {
-              session.update(_WebRTCSendUiState(label: '传输失败：$err', progress: session.currentProgress, done: true, isError: true));
+              session.fail(err);
             }
         }
       },
@@ -366,32 +459,27 @@ Future<void> _runSendFlow({
     );
 
     errorSub = controller.listenError().listen((fileError) {
-      if (session.cancelled) {
+      if (isCancelled() || session.isTerminal) {
         return;
       }
-      session.update(
-        _WebRTCSendUiState(
-          label: '文件传输错误：${fileError.error}',
-          progress: session.currentProgress,
-          done: true,
-          isError: true,
-        ),
-      );
+      session.fail('文件传输错误：${fileError.error}');
     });
 
     final selectedIds = await controller.listenSelectedFiles();
-    if (session.cancelled || fallbackTriggered) {
+    if (isStopped() || (fallbackTriggered && !p2pEstablished)) {
       return;
     }
     p2pEstablished = true;
+    refreshRoute(controller);
     if (selectedIds.isEmpty) {
-      session.update(const _WebRTCSendUiState(label: '对方未选择任何文件', progress: 0, done: true));
+      session.fail('对方未选择任何文件');
       return;
     }
 
-    final expectedTotal = selectedIds.fold<int>(0, (sum, id) => sum + (fileMap[id]?.size ?? 0));
-    final denom = expectedTotal > 0 ? expectedTotal : (totalBytes > 0 ? totalBytes : 1);
+    session.restrictToFiles(selectedIds);
+    final denom = session.value.totalBytes > 0 ? session.value.totalBytes : 1;
     var sentBytes = 0;
+    session.setPhase(WanTransferPhase.transferring);
 
     try {
       TransferNotification.start(sessionId: notificationSessionId, receiving: false);
@@ -400,255 +488,102 @@ Future<void> _runSendFlow({
     transferStartMs = DateTime.now().millisecondsSinceEpoch;
 
     for (final fileId in selectedIds) {
-      if (session.cancelled) {
+      if (isStopped()) {
         return;
       }
       final crossFile = fileMap[fileId];
       if (crossFile == null) {
         continue;
       }
-
-      updateTransferProgress(crossFile.name, sentBytes, denom, force: true);
       final sender = await controller.sendFile(fileId: fileId);
-
-      final bytes = crossFile.bytes;
-      if (bytes != null) {
-        final byteBuffer = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
-        for (var offset = 0; offset < byteBuffer.length; offset += _sendChunkSize) {
-          if (session.cancelled) {
+      CrossFileChunkReader? reader;
+      try {
+        reader = CrossFileChunkReader.open(crossFile, bufferSize: wanSourceBufferSize);
+        activeReader = reader;
+        while (true) {
+          if (isStopped()) {
             return;
           }
-          final end = (offset + _sendChunkSize < byteBuffer.length) ? offset + _sendChunkSize : byteBuffer.length;
-          await sender.send(data: Uint8List.sublistView(byteBuffer, offset, end));
-          sentBytes += end - offset;
-          updateTransferProgress(crossFile.name, sentBytes, denom);
-        }
-      } else if (crossFile.path != null) {
-        final file = File(crossFile.path!);
-        await for (final chunk in file.openRead()) {
-          if (session.cancelled) {
+          final chunk = await reader.nextChunk(_sendChunkSize);
+          if (chunk == null) {
+            break;
+          }
+          if (isStopped()) {
             return;
           }
           await sender.send(data: chunk);
           sentBytes += chunk.length;
-          updateTransferProgress(crossFile.name, sentBytes, denom);
+          updateTransferProgress(fileId, sentBytes, denom);
         }
+      } finally {
+        if (identical(activeReader, reader)) {
+          activeReader = null;
+        }
+        await reader?.cancel();
+        try {
+          sender.dispose();
+        } catch (_) {}
       }
     }
 
-    if (!session.cancelled && !session.isDone) {
-      final elapsedMs = DateTime.now().millisecondsSinceEpoch - (transferStartMs);
-      final int? avgSpeed = elapsedMs > 0 && sentBytes >= _sendChunkSize ? (1000 * sentBytes) ~/ elapsedMs : null;
-      session.update(
-        _WebRTCSendUiState(
-          label: '发送完成',
-          progress: 1,
-          done: true,
-          statsText: formatWebRtcTransferStats(
-            sentBytes: sentBytes,
-            totalBytes: denom,
-            speedBytesPerSec: avgSpeed,
-          ),
-        ),
-      );
+    if (isStopped()) {
+      return;
+    }
+    await controller.finish();
+    if (isStopped()) {
+      return;
+    }
+    session.setPhase(WanTransferPhase.verifying);
+    await Future.any([finishedCompleter.future, statusDone.future]).timeout(const Duration(seconds: 30), onTimeout: () {});
+    if (isStopped()) {
+      return;
+    }
+    if (!finishedCompleter.isCompleted) {
+      // Never report success unless Rust actually reported Finished. A closed
+      // status stream or a 30 s silence means the peer cancelled/crashed or the
+      // final confirmation was lost.
+      session.fail(statusDone.isCompleted ? '连接已断开，未收到对方接收完成确认' : '等待对方接收完成确认超时');
+      return;
+    }
+    session.complete();
+  } on CrossFileReadException catch (e) {
+    _logger.warning('Local file read failed during WAN send', e);
+    if (!session.isCancelled && !session.isTerminal) {
+      session.fail(e.toString());
     }
   } catch (e) {
-    if (!statusDone.isCompleted && !fallbackTriggered && !session.cancelled && !session.isDone) {
-      await statusDone.future.timeout(const Duration(milliseconds: 250), onTimeout: () {});
-    }
-    if (!session.cancelled && !session.isDone && !fallbackTriggered) {
-      final errorText = lastStatusError ?? e.toString();
-      if (!p2pEstablished && !declinedOrPinFailed) {
-        await trySmallFileFallbackOrFail(errorText);
-      } else {
-        session.update(
-          _WebRTCSendUiState(
-            label: '发送失败：$errorText',
-            progress: session.currentProgress,
-            done: true,
-            isError: true,
-          ),
-        );
+    if (!session.isCancelled && !session.isTerminal) {
+      if (!statusDone.isCompleted && !fallbackTriggered) {
+        await statusDone.future.timeout(const Duration(milliseconds: 250), onTimeout: () {});
+      }
+      if (!session.isCancelled && !session.isTerminal) {
+        final errorText = lastStatusError ?? _friendlyError(e);
+        if (!p2pEstablished && !declinedOrPinFailed) {
+          fallbackFuture ??= trySmallFileFallbackOrFail(errorText);
+          await fallbackFuture;
+        } else {
+          session.fail(errorText);
+        }
       }
     }
   } finally {
+    if (fallbackFuture != null) {
+      try {
+        await fallbackFuture;
+      } catch (_) {}
+    }
     if (notificationStarted) {
       try {
         TransferNotification.stop(notificationSessionId);
       } catch (_) {}
     }
+    activeReader = null;
+    session.onCancel = null;
     await statusSub?.cancel();
     await errorSub?.cancel();
+    try {
+      activeController?.dispose();
+    } catch (_) {}
     session.markFlowDone();
-  }
-}
-
-class _WebRTCSendSession {
-  final ValueNotifier<_WebRTCSendUiState> notifier;
-  bool _cancelled = false;
-  bool _dialogClosed = false;
-  bool _flowDone = false;
-  bool _disposed = false;
-
-  _WebRTCSendSession(_WebRTCSendUiState initial) : notifier = ValueNotifier(initial);
-
-  bool get cancelled => _cancelled;
-  bool get isDone => _disposed || notifier.value.done;
-  double get currentProgress => _disposed ? 0 : notifier.value.progress;
-
-  void update(_WebRTCSendUiState next) {
-    if (_disposed) {
-      return;
-    }
-    notifier.value = next;
-  }
-
-  void updateWith({
-    String? label,
-    double? progress,
-    bool? done,
-    bool? isError,
-    String? statsText,
-  }) {
-    if (_disposed) {
-      return;
-    }
-    notifier.value = notifier.value.copyWith(
-      label: label,
-      progress: progress,
-      done: done,
-      isError: isError,
-      statsText: statsText,
-    );
-  }
-
-  void cancel() {
-    if (_cancelled) {
-      return;
-    }
-    _cancelled = true;
-    if (!_disposed) {
-      notifier.value = _WebRTCSendUiState(
-        label: '已取消发送',
-        progress: notifier.value.progress,
-        done: true,
-      );
-    }
-  }
-
-  void markDialogClosed() {
-    _dialogClosed = true;
-    _maybeDispose();
-  }
-
-  void markFlowDone() {
-    _flowDone = true;
-    _maybeDispose();
-  }
-
-  void _maybeDispose() {
-    if (!_disposed && _dialogClosed && _flowDone) {
-      _disposed = true;
-      notifier.dispose();
-    }
-  }
-}
-
-class _WebRTCSendUiState {
-  final String label;
-  final double progress;
-  final bool done;
-  final bool isError;
-  final String? statsText;
-
-  const _WebRTCSendUiState({
-    required this.label,
-    required this.progress,
-    required this.done,
-    this.isError = false,
-    this.statsText,
-  });
-
-  _WebRTCSendUiState copyWith({
-    String? label,
-    double? progress,
-    bool? done,
-    bool? isError,
-    String? statsText,
-  }) {
-    return _WebRTCSendUiState(
-      label: label ?? this.label,
-      progress: progress ?? this.progress,
-      done: done ?? this.done,
-      isError: isError ?? this.isError,
-      statsText: statsText ?? this.statsText,
-    );
-  }
-}
-
-class _WebRTCSendProgressDialog extends StatelessWidget {
-  final String targetAlias;
-  final String channelName;
-  final _WebRTCSendSession session;
-
-  const _WebRTCSendProgressDialog({
-    required this.targetAlias,
-    required this.channelName,
-    required this.session,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<_WebRTCSendUiState>(
-      valueListenable: session.notifier,
-      builder: (context, uiState, _) {
-        return AlertDialog(
-          title: Text('发送给 $targetAlias'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('频道：$channelName', style: Theme.of(context).textTheme.bodySmall),
-              const SizedBox(height: 12),
-              Text(uiState.label),
-              const SizedBox(height: 12),
-              LinearProgressIndicator(
-                value: uiState.done ? (uiState.isError ? uiState.progress : 1.0) : (uiState.progress > 0 ? uiState.progress : null),
-              ),
-              if (uiState.statsText != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  uiState.statsText!,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            if (!uiState.done) ...[
-              TextButton(
-                onPressed: () {
-                  session.cancel();
-                  Navigator.of(context).pop();
-                },
-                child: const Text('取消发送'),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                },
-                child: const Text('后台运行'),
-              ),
-            ] else
-              TextButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                },
-                child: const Text('关闭'),
-              ),
-          ],
-        );
-      },
-    );
   }
 }

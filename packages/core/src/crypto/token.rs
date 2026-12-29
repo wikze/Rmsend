@@ -77,6 +77,22 @@ pub fn generate_key() -> SigningTokenKey {
     }
 }
 
+/// Signs an arbitrary byte message with an Ed25519 PKCS#8 PEM private key.
+pub fn sign_message(private_key_pem: &str, message: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let key = parse_private_key(private_key_pem)?;
+    Ok(key.inner.sign(message).to_bytes().to_vec())
+}
+
+/// Verifies an Ed25519 signature over a byte message with an SPKI PEM public key.
+/// Returns `Ok(false)` when the signature is invalid; `Err` only on malformed keys.
+pub fn verify_message(public_key_pem: &str, message: &[u8], signature: &[u8]) -> anyhow::Result<bool> {
+    let verifying = ed25519_dalek::VerifyingKey::from_public_key_pem(public_key_pem)?;
+    let Ok(sig) = ed25519_dalek::Signature::from_slice(signature) else {
+        return Ok(false);
+    };
+    Ok(verifying.verify(message, &sig).is_ok())
+}
+
 pub fn export_private_key(key: &SigningTokenKey) -> anyhow::Result<Zeroizing<String>> {
     let pem = key.inner.to_pkcs8_pem(LineEnding::LF)?;
     Ok(pem)
@@ -282,5 +298,16 @@ mod tests {
         let data = b"hello world";
         let signature = key.inner.sign(data);
         assert!(public_key.verify(data, signature.to_vec().as_ref()).is_ok());
+    }
+
+    #[test]
+    fn test_sign_verify_arbitrary_message() {
+        let key = generate_key();
+        let private_pem = export_private_key(&key).unwrap();
+        let public_pem = export_public_key(&key).unwrap();
+        let sig = sign_message(&private_pem, b"rmsend-auth-v1\nGET").unwrap();
+        assert!(verify_message(&public_pem, b"rmsend-auth-v1\nGET", &sig).unwrap());
+        assert!(!verify_message(&public_pem, b"tampered", &sig).unwrap());
+        assert!(!verify_message(&public_pem, b"rmsend-auth-v1\nGET", &[0u8; 64]).unwrap());
     }
 }

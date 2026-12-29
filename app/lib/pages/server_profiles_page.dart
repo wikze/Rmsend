@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/model/persistence/server_profile.dart';
+import 'package:localsend_app/pages/control_plane/server_control_pages.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/control_plane/control_plane_service.dart';
 import 'package:localsend_app/provider/server_profiles_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
@@ -41,18 +43,33 @@ class _ServerProfilesPageState extends State<ServerProfilesPage> with Refena {
   }
 
   Future<void> _addOrEdit([ServerProfile? existing]) async {
+    if (existing != null && existing.isControlPlaneManaged) {
+      await openServerControlDetail(context, existing);
+      return;
+    }
+    if (existing == null) {
+      final outcome = await AddServerDialog.show(context);
+      if (outcome == null || !mounted) return;
+      if (outcome.isSuccess && outcome.profile != null) {
+        context.showSnackBar(outcome.message);
+        await openServerControlDetail(context, outcome.profile!);
+      } else if (outcome.kind == AddServerOutcomeKind.legacyServer && outcome.profile != null) {
+        context.showSnackBar(outcome.message);
+      } else if (outcome.kind == AddServerOutcomeKind.encryptedLinkNeedsPassword) {
+        final outcomeRetry = await showServerConfigImportDialog(context, ref);
+        if (outcomeRetry != null && mounted) {
+          context.showSnackBar('已导入服务器配置：${outcomeRetry.name}');
+        }
+      } else if (outcome.kind == AddServerOutcomeKind.pendingApproval && outcome.profile != null) {
+        context.showSnackBar('申请已提交，正在等待所有者批准');
+        await openServerControlDetail(context, outcome.profile!);
+      }
+      return;
+    }
     final saved = await showServerProfileEditDialog(context, existing: existing);
     if (saved == null || !mounted) return;
 
     final notifier = ref.notifier(serverProfilesProvider);
-    if (existing == null) {
-      await notifier.addProfile(saved);
-      if (mounted) {
-        context.showSnackBar('已保存服务器：${saved.name}');
-      }
-      return;
-    }
-
     final linkedCount = _countLinkedChannels(existing);
     var syncLinked = false;
     if (linkedCount > 0) {
@@ -104,6 +121,7 @@ class _ServerProfilesPageState extends State<ServerProfilesPage> with Refena {
       ),
     );
     if (ok == true) {
+      await ref.notifier(controlPlaneProvider).clearDeviceIdentityOnRemove(profile.id);
       await ref.notifier(serverProfilesProvider).removeProfile(profile.id);
     }
   }
@@ -137,7 +155,7 @@ class _ServerProfilesPageState extends State<ServerProfilesPage> with Refena {
               FilledButton.tonalIcon(
                 onPressed: () => _addOrEdit(),
                 icon: const Icon(Icons.add, size: 18),
-                label: const Text('新建服务器'),
+                label: const Text('添加服务器（只填地址）'),
               ),
               OutlinedButton.icon(
                 onPressed: () async {
@@ -228,6 +246,12 @@ class _ServerProfilesPageState extends State<ServerProfilesPage> with Refena {
                           spacing: 6,
                           runSpacing: 6,
                           children: [
+                            if (profile.isControlPlaneOwner)
+                              const RmsendStatusPill(label: '所有者 · 自动同步', color: Colors.green, icon: Icons.verified_user_outlined)
+                            else if (profile.role == 'pending')
+                              const RmsendStatusPill(label: '待所有者批准', color: Colors.orange, icon: Icons.hourglass_top)
+                            else if (profile.role == 'revoked')
+                              const RmsendStatusPill(label: '已被撤销', color: Colors.red, icon: Icons.gpp_bad_outlined),
                             RmsendStatusPill(label: '$linkedCount 个关联频道', color: Colors.blue),
                             if (profile.hasAccessToken) const RmsendStatusPill(label: '访问令牌保护', color: Colors.teal, icon: Icons.lock_outline),
                             if (profile.hasTurn) const RmsendStatusPill(label: 'TURN 中继', color: Colors.blueGrey),
@@ -247,18 +271,27 @@ class _ServerProfilesPageState extends State<ServerProfilesPage> with Refena {
                                   : const Icon(Icons.wifi_tethering, size: 17),
                               label: Text(isProbing ? '测试中...' : '测试连接'),
                             ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                              onPressed: () => showServerProfileExportDialog(context, profile),
-                              icon: const Icon(Icons.qr_code_2, size: 17),
-                              label: const Text('导出/备份'),
-                            ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                              onPressed: () => _addOrEdit(profile),
-                              icon: const Icon(Icons.edit_outlined, size: 17),
-                              label: const Text('编辑'),
-                            ),
+                            if (profile.isControlPlaneManaged)
+                              TextButton.icon(
+                                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                onPressed: () => openServerControlDetail(context, profile),
+                                icon: const Icon(Icons.settings_outlined, size: 17),
+                                label: const Text('同步与设备管理'),
+                              )
+                            else
+                              TextButton.icon(
+                                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                onPressed: () => showServerProfileExportDialog(context, profile),
+                                icon: const Icon(Icons.qr_code_2, size: 17),
+                                label: const Text('导出/备份'),
+                              ),
+                            if (!profile.isControlPlaneManaged)
+                              TextButton.icon(
+                                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                onPressed: () => _addOrEdit(profile),
+                                icon: const Icon(Icons.edit_outlined, size: 17),
+                                label: const Text('编辑'),
+                              ),
                             IconButton(
                               tooltip: '删除',
                               visualDensity: VisualDensity.compact,
@@ -516,7 +549,23 @@ Future<ServerProfile?> showServerConfigImportDialog(
 
   ServerProfile? profile;
   switch (parsed) {
-    case PlainServerUri(:final profile):
+    case PlainServerUri(:final profile, :final claimCode):
+      if (claimCode != null && claimCode.isNotEmpty && context.mounted) {
+        final outcome = await ref.notifier(controlPlaneProvider).addOrConnectServer(raw, claimCode: claimCode);
+        if (!context.mounted) return outcome.profile;
+        if (outcome.isSuccess && outcome.profile != null) {
+          context.showSnackBar(outcome.message);
+          await openServerControlDetail(context, outcome.profile!);
+          return outcome.profile;
+        }
+        if (outcome.kind == AddServerOutcomeKind.legacyServer && outcome.profile != null) {
+          context.showSnackBar(outcome.message);
+          return outcome.profile;
+        }
+        if (outcome.kind != AddServerOutcomeKind.failed) return outcome.profile;
+        context.showSnackBar(outcome.message);
+        return null;
+      }
       return _confirmAndSaveImportedProfile(context, ref, profile);
     case EncryptedServerUri(:final encodedPayload):
       profile = await showDialog<ServerProfile>(

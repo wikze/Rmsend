@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
@@ -9,10 +8,13 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/network/webrtc/direct_relay_service.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
-import 'package:localsend_app/util/native/directories.dart';
+import 'package:localsend_app/util/native/cross_file_reader.dart';
+import 'package:localsend_app/util/native/incoming_file_saver.dart';
+import 'package:localsend_app/widget/wan_transfer_pill.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/rust/api/crypto.dart' as crypto;
 import 'package:localsend_isolates/rust/api/webrtc.dart';
@@ -27,8 +29,11 @@ const _uuid = Uuid();
 
 /// Hard cap for encrypted small-file fallback over signaling (strictly fallback only).
 const maxSignalingFileFallbackBytes = 2 * 1024 * 1024;
-const _fallbackChunkSize = 30 * 1024;
-const _maxFallbackChunks = 100;
+
+/// Cap for instant E2E-encrypted WebSocket fast-path on self-hosted `ws` channels (never public MQTT).
+const maxWsFastPathFileBytes = 512 * 1024;
+const fallbackChunkSizeBytes = 24 * 1024;
+const maxFallbackChunkCount = 100;
 
 final fileFallbackProvider = Provider<FileFallbackService>((ref) => FileFallbackService(ref));
 
@@ -41,7 +46,7 @@ class _IncomingFallbackTransfer {
   final String senderAlias;
   final String senderId;
   final List<Uint8List?> parts;
-  final DateTime createdAt;
+  DateTime lastActivityAt;
 
   _IncomingFallbackTransfer({
     required this.transferId,
@@ -52,7 +57,7 @@ class _IncomingFallbackTransfer {
     required this.senderAlias,
     required this.senderId,
   }) : parts = List<Uint8List?>.filled(totalChunks, null),
-       createdAt = DateTime.now();
+       lastActivityAt = DateTime.now();
 
   bool get isComplete => parts.every((part) => part != null);
 }
@@ -107,6 +112,21 @@ class FileFallbackService {
     );
   }
 
+  /// Sends an E2E-encrypted control frame over the signaling channel.
+  Future<void> sendControlFrame({
+    required LsSignalingConnection connection,
+    required ChannelConfig config,
+    required List<int>? e2eKey,
+    String? targetSignalingId,
+    required Map<String, dynamic> body,
+  }) => _sendFrame(
+    connection: connection,
+    config: config,
+    e2eKey: e2eKey,
+    targetSignalingId: targetSignalingId,
+    body: body,
+  );
+
   /// Sends an E2E-encrypted channel rename control frame over the signaling channel.
   /// Unicast when [targetSignalingId] is supplied; otherwise broadcast to the room.
   Future<void> sendChannelRename({
@@ -143,6 +163,8 @@ class FileFallbackService {
     required List<CrossFile> files,
     required void Function(String fileName, int sentBytes, int totalBytes) onProgress,
     required bool Function() isCancelled,
+    Future<void>? cancelFuture,
+    bool fastPath = false,
   }) async {
     final totalSize = files.fold<int>(0, (sum, f) => sum + f.size);
     if (totalSize > maxSignalingFileFallbackBytes) {
@@ -153,22 +175,30 @@ class FileFallbackService {
 
     for (final file in files) {
       if (isCancelled()) return;
-      final rawBytes = file.bytes != null
-          ? (file.bytes is Uint8List ? file.bytes! as Uint8List : Uint8List.fromList(file.bytes!))
-          : (file.path != null ? await File(file.path!).readAsBytes() : Uint8List(0));
-      if (rawBytes.length > maxSignalingFileFallbackBytes) {
-        throw ArgumentError('文件 ${file.name} 超过 2MB 托底上限');
-      }
+      final rawBytes = await CrossFileByteSource.readAllCapped(file, maxBytes: maxSignalingFileFallbackBytes);
 
       final digest = dart_crypto.sha256.convert(rawBytes).toString();
-      final totalChunks = rawBytes.isEmpty ? 1 : ((rawBytes.length + _fallbackChunkSize - 1) ~/ _fallbackChunkSize);
-      if (totalChunks > _maxFallbackChunks) {
+      final totalChunks = rawBytes.isEmpty ? 1 : ((rawBytes.length + fallbackChunkSizeBytes - 1) ~/ fallbackChunkSizeBytes);
+      if (totalChunks > maxFallbackChunkCount) {
         throw ArgumentError('文件分片数超过上限');
       }
 
       final tid = _uuid.v4();
       final ackCompleter = Completer<String?>();
       _pendingAcks[tid] = ackCompleter;
+      final sendStartedAt = DateTime.now();
+      _logger.info('Fallback send meta: tid=$tid size=${rawBytes.length} chunks=$totalChunks fastPath=$fastPath');
+      final metaDelay = fastPath ? const Duration(milliseconds: 5) : const Duration(milliseconds: 30);
+      final chunkDelay = fastPath
+          ? const Duration(milliseconds: 4)
+          : (channelConfig.transport == 'mqtt' ? const Duration(milliseconds: 35) : const Duration(milliseconds: 12));
+      // A WebSocket send only enqueues locally; delivery over a cellular relay
+      // can take much longer than the 142 ms it takes to enqueue 21 chunks.
+      // Scale the fast-path deadline with payload size (12s base + ~16 KiB/s)
+      // so a slow relay can still finish instead of triggering a duplicate P2P send.
+      final scaledFastPathMs = 12000 + rawBytes.length ~/ 16;
+      final fastPathTimeoutMs = scaledFastPathMs < 15000 ? 15000 : (scaledFastPathMs > 45000 ? 45000 : scaledFastPathMs);
+      final ackTimeout = fastPath ? Duration(milliseconds: fastPathTimeoutMs) : const Duration(seconds: 25);
 
       try {
         await _sendFrame(
@@ -186,10 +216,12 @@ class FileFallbackService {
           },
         );
 
+        await Future<void>.delayed(metaDelay);
+
         for (var i = 0; i < totalChunks; i++) {
           if (isCancelled()) return;
-          final start = i * _fallbackChunkSize;
-          final end = (start + _fallbackChunkSize < rawBytes.length) ? start + _fallbackChunkSize : rawBytes.length;
+          final start = i * fallbackChunkSizeBytes;
+          final end = (start + fallbackChunkSizeBytes < rawBytes.length) ? start + fallbackChunkSizeBytes : rawBytes.length;
           final slice = rawBytes.isEmpty ? Uint8List(0) : Uint8List.sublistView(rawBytes, start, end);
 
           await _sendFrame(
@@ -208,16 +240,27 @@ class FileFallbackService {
           overallSent += slice.length;
           onProgress(file.name, overallSent, denom);
 
-          // Gentle pacing so public MQTT brokers don't throttle burst publishes.
-          if (i % 3 == 2) {
-            await Future<void>.delayed(const Duration(milliseconds: 12));
+          // Pace every chunk so neither public MQTT brokers nor WS queues drop QoS-0 bursts.
+          if (i + 1 < totalChunks) {
+            await Future<void>.delayed(chunkDelay);
           }
         }
 
-        final err = await ackCompleter.future.timeout(
-          const Duration(seconds: 15),
-          onTimeout: () => '等待对方确认超时',
-        );
+        final enqueuedMs = DateTime.now().difference(sendStartedAt).inMilliseconds;
+        _logger.info('Fallback chunks enqueued: tid=$tid in ${enqueuedMs}ms, waiting ack (timeout ${ackTimeout.inSeconds}s)');
+        final err =
+            await Future.any<String?>([
+              ackCompleter.future,
+              if (cancelFuture != null) cancelFuture.then<String?>((_) => '__cancelled__'),
+            ]).timeout(
+              ackTimeout,
+              onTimeout: () => '等待对方确认超时',
+            );
+        if ((cancelFuture != null && isCancelled()) || err == '__cancelled__') {
+          _logger.info('Fallback send cancelled: tid=$tid totalMs=${DateTime.now().difference(sendStartedAt).inMilliseconds}');
+          return;
+        }
+        _logger.info('Fallback ack result: tid=$tid ok=${err == null} err=$err totalMs=${DateTime.now().difference(sendStartedAt).inMilliseconds}');
         if (err != null) {
           throw StateError(err);
         }
@@ -274,6 +317,21 @@ class FileFallbackService {
     if (type == null || tid == null || tid.isEmpty) return;
 
     switch (type) {
+      case 'relay_offer':
+      case 'relay_accept':
+      case 'relay_decline':
+      case 'relay_done':
+      case 'relay_cancel':
+        await _ref
+            .read(directRelayProvider)
+            .handleIncomingControlFrame(
+              config: config,
+              // Incoming sessions resolve the live signaling connection at
+              // send time; never retain an offer-time connection snapshot.
+              e2eKey: e2eKey,
+              relayed: relayed,
+              map: map,
+            );
       case 'channel_rename':
         final rawName = (map['name'] as String?)?.trim() ?? '';
         final ts = (map['ts'] as num?)?.toInt() ?? 0;
@@ -296,6 +354,7 @@ class FileFallbackService {
         }
       case 'ack':
         final completer = _pendingAcks[tid];
+        _logger.info('Fallback ack frame: tid=$tid ok=${map['ok'] == true} err=${map['err']}');
         if (completer != null && !completer.isCompleted) {
           final ok = map['ok'] == true;
           completer.complete(ok ? null : ((map['err'] as String?) ?? '对方接收失败'));
@@ -305,7 +364,7 @@ class FileFallbackService {
         final size = (map['size'] as num?)?.toInt() ?? -1;
         final sha = (map['sha256'] as String?) ?? '';
         final chunks = (map['chunks'] as num?)?.toInt() ?? 0;
-        if (size < 0 || size > maxSignalingFileFallbackBytes || chunks < 1 || chunks > _maxFallbackChunks || sha.length != 64) {
+        if (size < 0 || size > maxSignalingFileFallbackBytes || chunks < 1 || chunks > maxFallbackChunkCount || sha.length != 64) {
           return;
         }
         final safeName = p.basename(rawName).trim();
@@ -318,6 +377,7 @@ class FileFallbackService {
           senderAlias: relayed.sender.alias,
           senderId: relayed.sender.id.uuid,
         );
+        _logger.info('Fallback recv meta: tid=$tid size=$size chunks=$chunks');
       case 'chunk':
         final transfer = _incoming[tid];
         if (transfer == null) return;
@@ -326,6 +386,10 @@ class FileFallbackService {
         if (idx < 0 || idx >= transfer.totalChunks || b64 == null) return;
         try {
           transfer.parts[idx] = base64Decode(b64);
+          transfer.lastActivityAt = DateTime.now();
+          if (idx == 0 || idx == transfer.totalChunks - 1) {
+            _logger.info('Fallback recv chunk: tid=$tid idx=$idx/${transfer.totalChunks}');
+          }
         } catch (_) {
           return;
         }
@@ -349,6 +413,7 @@ class FileFallbackService {
     Future<void> sendAck(bool ok, [String? err]) async {
       if (connection == null) return;
       try {
+        final stopwatch = Stopwatch()..start();
         await _sendFrame(
           connection: connection,
           config: config,
@@ -361,6 +426,7 @@ class FileFallbackService {
             'err': ?err,
           },
         );
+        _logger.info('Fallback ack enqueued: tid=${transfer.transferId} ok=$ok in ${stopwatch.elapsedMilliseconds}ms');
       } catch (e) {
         _logger.warning('Failed to send fallback ack', e);
       }
@@ -380,18 +446,25 @@ class FileFallbackService {
       await sendAck(false, '文件 SHA-256 校验失败');
       return;
     }
+    _logger.info('Fallback verified: tid=${transfer.transferId} size=${bytes.length}; saving');
 
     String savedPath;
     String savedName;
+    IncomingFileHandle? target;
+    final saveStartedAt = DateTime.now();
     try {
       final settings = _ref.read(settingsProvider);
-      final destDir = settings.destination ?? await getDefaultDestinationDirectory();
-      await Directory(destDir).create(recursive: true);
-      final resolved = _uniqueFilePath(destDir, transfer.fileName);
-      await File(resolved).writeAsBytes(bytes, flush: true);
-      savedPath = resolved;
-      savedName = p.basename(resolved);
+      final destDir = await resolveIncomingDestinationDirectory(settings.destination);
+      target = await openIncomingFile(destinationDirectory: destDir, fileName: transfer.fileName);
+      await target.add(bytes);
+      await target.finish();
+      savedPath = target.displayPath;
+      savedName = target.fileName;
+      _logger.info('Fallback file saved: name=$savedName path=$savedPath in ${DateTime.now().difference(saveStartedAt).inMilliseconds}ms');
     } catch (e) {
+      if (target != null) {
+        await target.abort();
+      }
       _logger.severe('Failed to save fallback file', e);
       await sendAck(false, '保存文件失败：$e');
       return;
@@ -416,7 +489,7 @@ class FileFallbackService {
     await sendAck(true);
 
     await showMessageNotificationAndroid(
-      title: '小文件已托底接收 · ${transfer.senderAlias}',
+      title: '小文件已接收 · ${transfer.senderAlias}',
       body: savedName,
       copyText: savedPath,
       notificationId: transfer.transferId.hashCode & 0x7fffffff,
@@ -424,30 +497,17 @@ class FileFallbackService {
 
     final ctx = Routerino.context;
     if (ctx.mounted) {
-      ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(
-        SnackBar(content: Text('已通过加密信令托底接收：$savedName')),
+      showResultSnackBar(
+        context: ctx,
+        icon: Icons.check_circle_outline,
+        iconColor: Theme.of(ctx).colorScheme.primary,
+        text: '已接收小文件：$savedName',
       );
     }
   }
 
-  String _uniqueFilePath(String dir, String fileName) {
-    var candidate = p.join(dir, fileName);
-    if (!File(candidate).existsSync()) {
-      return candidate;
-    }
-    final ext = p.extension(fileName);
-    final base = p.basenameWithoutExtension(fileName);
-    for (var i = 1; i < 1000; i++) {
-      candidate = p.join(dir, '$base ($i)$ext');
-      if (!File(candidate).existsSync()) {
-        return candidate;
-      }
-    }
-    return p.join(dir, '${DateTime.now().millisecondsSinceEpoch}_$fileName');
-  }
-
   void _purgeExpired() {
     final now = DateTime.now();
-    _incoming.removeWhere((_, t) => now.difference(t.createdAt) > const Duration(seconds: 60));
+    _incoming.removeWhere((_, t) => now.difference(t.lastActivityAt) > const Duration(seconds: 120));
   }
 }

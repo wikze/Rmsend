@@ -289,8 +289,7 @@ class ChatTabState extends State<ChatTab> with Refena {
     required List<ChannelConfig> channels,
     required Map<String, ChannelConnectionStatus> statuses,
     required ChannelMessagesState msgState,
-    required List<Device> lanDevices,
-    required List<Device> publicDevices,
+    required NearbyDevicesState nearbyState,
     required List<String> savedOrder,
   }) {
     final rooms = <_ChatRoom>[
@@ -300,14 +299,14 @@ class ChatTabState extends State<ChatTab> with Refena {
         isLan: true,
         channelConfig: null,
         status: null,
-        onlinePeerCount: lanDevices.length,
+        onlinePeerCount: nearbyState.lanDevices.length,
         unreadCount: msgState.chatUnreadCountForRoom(lanChatChannelId),
         latestMessage: msgState.latestChatMessageForRoom(lanChatChannelId),
       ),
     ];
     for (final ch in channels) {
       final status = statuses[ch.id] ?? const ChannelConnectionStatus(phase: ChannelConnectionPhase.disconnected);
-      final peerCount = publicDevices.where((d) => d.channels.whereType<SignalingChannel>().any((s) => s.channelConfigId == ch.id)).length;
+      final peerCount = nearbyState.publicDevicesForChannel(ch.id).length;
       rooms.add(
         _ChatRoom(
           id: ch.id,
@@ -336,8 +335,7 @@ class ChatTabState extends State<ChatTab> with Refena {
       channels: ref.read(channelsProvider),
       statuses: ref.read(signalingProvider).statuses,
       msgState: ref.read(channelMessagesProvider),
-      lanDevices: nearbyState.lanDevices,
-      publicDevices: nearbyState.publicDevices,
+      nearbyState: nearbyState,
       savedOrder: ref.read(chatRoomOrderProvider),
     );
   }
@@ -416,18 +414,15 @@ class ChatTabState extends State<ChatTab> with Refena {
         device: null,
       ),
     );
-    for (final device in nearbyState.publicDevices) {
+    for (final device in nearbyState.publicDevicesForChannel(room.id)) {
       if (device.signalingId == null) continue;
-      final inRoom = device.channels.whereType<SignalingChannel>().any((s) => s.channelConfigId == room.id);
-      if (inRoom) {
-        targets.add(
-          _PeerTarget(
-            key: 'peer:${room.id}:${device.signalingId}',
-            label: device.alias,
-            device: device,
-          ),
-        );
-      }
+      targets.add(
+        _PeerTarget(
+          key: 'peer:${room.id}:${device.signalingId}',
+          label: device.alias,
+          device: device,
+        ),
+      );
     }
     return targets;
   }
@@ -681,6 +676,7 @@ class ChatTabState extends State<ChatTab> with Refena {
         ref: ref,
         target: targetDevice,
         files: files,
+        preferredChannelConfigId: room.id,
       );
     } else if (targetDevice.ip != null) {
       if (!mounted) return;
@@ -787,8 +783,7 @@ class ChatTabState extends State<ChatTab> with Refena {
       channels: channels,
       statuses: statuses,
       msgState: msgState,
-      lanDevices: nearbyState.lanDevices,
-      publicDevices: nearbyState.publicDevices,
+      nearbyState: nearbyState,
       savedOrder: savedOrder,
     );
     final activeRoom = _resolveActiveRoom(rooms, selection);

@@ -2,7 +2,10 @@ use crate::crypto;
 use crate::crypto::token::{SigningTokenKey, VerifyingTokenKey};
 use crate::model::transfer::FileDto;
 use crate::util::base64;
-use crate::webrtc::signaling::{ManagedSignalingConnection, WsServerSdpMessage};
+use crate::webrtc::signaling::{
+    ManagedSignalingConnection, WsClientIceCandidateMessage, WsServerIceCandidateMessage,
+    WsServerSdpMessage,
+};
 use anyhow::Result;
 use bytes::{Bytes, BytesMut};
 use flate2::read::ZlibDecoder;
@@ -11,15 +14,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use uuid::Uuid;
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::ice_transport::ice_candidate_type::RTCIceCandidateType;
 use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
@@ -179,8 +186,270 @@ pub struct PinConfig {
 }
 
 const CHANNEL_LABEL: &str = "data";
-const SDP_ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+const SDP_ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const INITIAL_GATHER_TIMEOUT: Duration = Duration::from_millis(350);
+const INITIAL_GATHER_GRACE: Duration = Duration::from_millis(60);
+const DC_BUFFERED_LOW_THRESHOLD: usize = 512 * 1024;
+const DC_BUFFERED_HIGH_WATER: usize = 2 * 1024 * 1024;
+
+async fn detect_connection_route(peer_connection: &RTCPeerConnection) -> Option<String> {
+    let pair = peer_connection
+        .sctp()
+        .transport()
+        .ice_transport()
+        .get_selected_candidate_pair()
+        .await?;
+    let text = pair.to_string();
+    let is_relay = text.contains(" relay ");
+    Some(if is_relay {
+        "TURN 中继".to_string()
+    } else {
+        "P2P 直连".to_string()
+    })
+}
+
+async fn wait_for_dc_send_window(data_channel: &Arc<RTCDataChannel>, low_notify: &Notify) {
+    while data_channel.buffered_amount().await >= DC_BUFFERED_HIGH_WATER {
+        let notified = low_notify.notified();
+        tokio::pin!(notified);
+        if data_channel.buffered_amount().await < DC_BUFFERED_HIGH_WATER {
+            break;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(25), notified).await;
+    }
+}
+
+fn is_usable_ice_ip(ip: IpAddr) -> bool {
+    if ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_link_local() || v4.is_broadcast() {
+                return false;
+            }
+            let octets = v4.octets();
+            // Reject RFC 2544 benchmark range (198.18.0.0/15), commonly used as Fake-IP by Clash/Mihomo TUN.
+            if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
+                return false;
+            }
+            true
+        }
+        IpAddr::V6(v6) => {
+            // Reject IPv6 link-local (fe80::/10); keep global unicast (2000::/3) for direct cross-ISP P2P.
+            (v6.segments()[0] & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+fn has_turn_server(ice_servers: &[IceServerConfig]) -> bool {
+    ice_servers.iter().any(|cfg| {
+        cfg.urls.iter().any(|url| {
+            let lower = url.trim().to_ascii_lowercase();
+            lower.starts_with("turn:") || lower.starts_with("turns:")
+        })
+    })
+}
+
+struct IceGatherTracker {
+    has_srflx: AtomicBool,
+    has_relay: AtomicBool,
+    notify: Notify,
+}
+
+impl IceGatherTracker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            has_srflx: AtomicBool::new(false),
+            has_relay: AtomicBool::new(false),
+            notify: Notify::new(),
+        })
+    }
+
+    fn record(&self, typ: RTCIceCandidateType) {
+        match typ {
+            RTCIceCandidateType::Srflx => {
+                self.has_srflx.store(true, Ordering::SeqCst);
+                self.notify.notify_waiters();
+            }
+            RTCIceCandidateType::Relay => {
+                self.has_relay.store(true, Ordering::SeqCst);
+                self.notify.notify_waiters();
+            }
+            _ => {}
+        }
+    }
+
+    fn is_ready(&self, has_turn: bool) -> bool {
+        if has_turn {
+            self.has_srflx.load(Ordering::SeqCst) && self.has_relay.load(Ordering::SeqCst)
+        } else {
+            self.has_srflx.load(Ordering::SeqCst)
+        }
+    }
+}
+
+fn attach_ice_candidate_tracker(
+    peer_connection: &RTCPeerConnection,
+) -> (
+    Arc<IceGatherTracker>,
+    mpsc::UnboundedReceiver<Option<RTCIceCandidateInit>>,
+) {
+    let tracker = IceGatherTracker::new();
+    let tracker_cb = Arc::clone(&tracker);
+    let (cand_tx, cand_rx) = mpsc::unbounded_channel();
+    peer_connection.on_ice_candidate(Box::new(move |candidate: Option<RTCIceCandidate>| {
+        if let Some(c) = candidate {
+            tracker_cb.record(c.typ);
+            if let Ok(init) = c.to_json() {
+                let _ = cand_tx.send(Some(init));
+            }
+        } else {
+            let _ = cand_tx.send(None);
+        }
+        Box::pin(async {})
+    }));
+    (tracker, cand_rx)
+}
+
+fn spawn_local_trickle_task(
+    signaling: ManagedSignalingSender,
+    session_id: String,
+    target_id: Uuid,
+    initial_sdp: String,
+    mut local_cand_rx: mpsc::UnboundedReceiver<Option<RTCIceCandidateInit>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(maybe_init) = local_cand_rx.recv().await {
+            let Some(init) = maybe_init else {
+                break;
+            };
+            if init.candidate.is_empty() || initial_sdp.contains(&init.candidate) {
+                continue;
+            }
+            let _ = signaling
+                .send_candidate(WsClientIceCandidateMessage {
+                    session_id: session_id.clone(),
+                    target: target_id,
+                    candidate: init.candidate,
+                    sdp_mid: init.sdp_mid,
+                    sdp_mline_index: init.sdp_mline_index,
+                })
+                .await;
+        }
+    })
+}
+
+fn spawn_remote_trickle_task(
+    peer_connection: Arc<RTCPeerConnection>,
+    mut remote_cand_rx: mpsc::UnboundedReceiver<WsServerIceCandidateMessage>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(cand) = remote_cand_rx.recv().await {
+            if cand.candidate.is_empty() {
+                continue;
+            }
+            let _ = peer_connection
+                .add_ice_candidate(RTCIceCandidateInit {
+                    candidate: cand.candidate,
+                    sdp_mid: cand.sdp_mid,
+                    sdp_mline_index: cand.sdp_mline_index,
+                    username_fragment: None,
+                })
+                .await;
+        }
+    })
+}
+
+struct TrickleAbortGuard {
+    handles: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl TrickleAbortGuard {
+    fn new() -> Self {
+        Self {
+            handles: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.handles.push(handle);
+    }
+
+    fn abort_all(&mut self) {
+        for handle in self.handles.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for TrickleAbortGuard {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
+#[derive(Clone)]
+struct ManagedSignalingSender {
+    tx: mpsc::Sender<crate::webrtc::signaling::WsClientMessage>,
+}
+
+impl ManagedSignalingSender {
+    async fn send_candidate(&self, msg: WsClientIceCandidateMessage) -> Result<()> {
+        self.tx
+            .send(crate::webrtc::signaling::WsClientMessage::Candidate(msg))
+            .await?;
+        Ok(())
+    }
+}
+
+async fn wait_for_ice_gathering_with_timeouts(
+    gather_complete: &mut mpsc::Receiver<()>,
+    tracker: &IceGatherTracker,
+    has_turn: bool,
+    hard_timeout: Duration,
+    grace: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + hard_timeout;
+
+    loop {
+        if tracker.is_ready(has_turn) {
+            break;
+        }
+        let notified = tracker.notify.notified();
+        tokio::pin!(notified);
+        if tracker.is_ready(has_turn) {
+            break;
+        }
+        tokio::select! {
+            _ = gather_complete.recv() => return,
+            _ = tokio::time::sleep_until(deadline) => return,
+            _ = &mut notified => {}
+        }
+    }
+
+    let grace_deadline = std::cmp::min(tokio::time::Instant::now() + grace, deadline);
+    tokio::select! {
+        _ = gather_complete.recv() => {}
+        _ = tokio::time::sleep_until(grace_deadline) => {}
+    }
+}
+
+async fn wait_for_ice_gathering(
+    gather_complete: &mut mpsc::Receiver<()>,
+    tracker: &IceGatherTracker,
+    has_turn: bool,
+) {
+    wait_for_ice_gathering_with_timeouts(
+        gather_complete,
+        tracker,
+        has_turn,
+        INITIAL_GATHER_TIMEOUT,
+        INITIAL_GATHER_GRACE,
+    )
+    .await;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PeerTerminalState {
@@ -249,7 +518,9 @@ pub async fn send_offer(
     pin_tx: mpsc::Sender<oneshot::Sender<String>>,
     pair_tx: oneshot::Sender<oneshot::Sender<bool>>,
     mut sending_rx: mpsc::Receiver<RTCFile>,
+    route_slot: Option<Arc<tokio::sync::Mutex<Option<String>>>>,
 ) -> Result<()> {
+    let has_turn = has_turn_server(&ice_servers);
     let (peer_connection, mut done_rx) = create_peer_connection(ice_servers).await?;
 
     let data_channel = peer_connection
@@ -272,13 +543,144 @@ pub async fn send_offer(
         })
     }));
 
-    let mut receive_rx = to_receive_stream(&data_channel, 16);
+    let mut receive_rx = to_receive_stream(&data_channel, 128);
     let connected_flag = Arc::new(AtomicBool::new(false));
+    let low_notify = Arc::new(Notify::new());
+    data_channel
+        .set_buffered_amount_low_threshold(DC_BUFFERED_LOW_THRESHOLD)
+        .await;
+    let low_notify_cb = Arc::clone(&low_notify);
+    data_channel
+        .on_buffered_amount_low(Box::new(move || {
+            let low_notify_cb = Arc::clone(&low_notify_cb);
+            Box::pin(async move {
+                low_notify_cb.notify_waiters();
+            })
+        }))
+        .await;
 
-    let send_task = {
+    let session_id = Uuid::new_v4().to_string();
+    let remote_cand_rx = signaling.subscribe_candidates(session_id.clone()).await;
+    let mut trickle_guard = TrickleAbortGuard::new();
+
+    let (gather_tracker, local_cand_rx) = attach_ice_candidate_tracker(&peer_connection);
+    let offer = match peer_connection.create_offer(None).await {
+        Ok(o) => o,
+        Err(e) => {
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(e.into());
+        }
+    };
+    let mut gather_complete = peer_connection.gathering_complete_promise().await;
+    if let Err(e) = peer_connection.set_local_description(offer).await {
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e.into());
+    }
+    wait_for_ice_gathering(&mut gather_complete, &gather_tracker, has_turn).await;
+
+    let Some(local_description) = peer_connection.local_description().await else {
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(anyhow::anyhow!("Could not generate local_description"));
+    };
+
+    let (tx_answer, rx_answer) = oneshot::channel();
+    signaling
+        .on_answer(session_id.clone(), |message| {
+            let _ = tx_answer.send(message.sdp);
+        })
+        .await;
+
+    if let Err(e) = signaling
+        .send_offer(
+            session_id.clone(),
+            target_id,
+            encode_sdp(&local_description.sdp),
+        )
+        .await
+    {
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e);
+    }
+
+    trickle_guard.push(spawn_local_trickle_task(
+        ManagedSignalingSender {
+            tx: signaling.sender_clone(),
+        },
+        session_id.clone(),
+        target_id,
+        local_description.sdp.clone(),
+        local_cand_rx,
+    ));
+
+    let remote_desc = match tokio::time::timeout(SDP_ANSWER_TIMEOUT, rx_answer).await {
+        Ok(Ok(sdp)) => sdp,
+        Ok(Err(e)) => {
+            trickle_guard.abort_all();
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(e.into());
+        }
+        Err(_) => {
+            trickle_guard.abort_all();
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(anyhow::anyhow!(
+                "等待对方响应连接超时（{}秒）",
+                SDP_ANSWER_TIMEOUT.as_secs()
+            ));
+        }
+    };
+
+    if let Err(e) = status_tx.send(RTCStatus::SdpExchanged).await {
+        trickle_guard.abort_all();
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e.into());
+    }
+
+    let remote_desc_sdp = match decode_sdp(&remote_desc) {
+        Ok(s) => s,
+        Err(e) => {
+            trickle_guard.abort_all();
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(e);
+        }
+    };
+    let candidate_diag = format_candidate_diag(&local_description.sdp, &remote_desc_sdp);
+    tracing::info!("WebRTC SDP exchanged ({candidate_diag})");
+    let answer = match RTCSessionDescription::answer(remote_desc_sdp) {
+        Ok(a) => a,
+        Err(e) => {
+            trickle_guard.abort_all();
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(e.into());
+        }
+    };
+
+    if let Err(e) = peer_connection.set_remote_description(answer).await {
+        trickle_guard.abort_all();
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e.into());
+    }
+
+    trickle_guard.push(spawn_remote_trickle_task(
+        Arc::clone(&peer_connection),
+        remote_cand_rx,
+    ));
+
+    let mut send_task = {
         let data_channel = Arc::clone(&data_channel);
         let status_tx = status_tx.clone();
         let connected_flag = Arc::clone(&connected_flag);
+        let peer_connection_for_route = Arc::clone(&peer_connection);
+        let low_notify = Arc::clone(&low_notify);
         tokio::spawn(async move {
             let (nonce, remote_token, token_response) = tokio::time::timeout(
                 CONNECT_TIMEOUT,
@@ -436,6 +838,12 @@ pub async fn send_offer(
             }
 
             connected_flag.store(true, Ordering::SeqCst);
+            if let Some(route) = detect_connection_route(&peer_connection_for_route).await {
+                tracing::info!("WebRTC data channel connected via {route}");
+                if let Some(slot) = &route_slot {
+                    *slot.lock().await = Some(route);
+                }
+            }
             status_tx.send(RTCStatus::Connected).await?;
 
             {
@@ -605,12 +1013,17 @@ pub async fn send_offer(
                     continue;
                 }
 
+                let low_notify_for_file = Arc::clone(&low_notify);
                 let result = process_in_chunks(
                     Arc::clone(&data_channel),
                     message.binary_rx,
-                    |data_channel, chunk| async move {
-                        data_channel.send(&chunk).await?;
-                        Ok(data_channel)
+                    move |data_channel, chunk| {
+                        let low_notify = Arc::clone(&low_notify_for_file);
+                        async move {
+                            wait_for_dc_send_window(&data_channel, &low_notify).await;
+                            data_channel.send(&chunk).await?;
+                            Ok(data_channel)
+                        }
                     },
                 )
                 .await;
@@ -636,69 +1049,13 @@ pub async fn send_offer(
         })
     };
 
-    let offer = peer_connection.create_offer(None).await?;
-    let mut gather_complete = peer_connection.gathering_complete_promise().await;
-    peer_connection.set_local_description(offer).await?;
-    let _ = gather_complete.recv().await;
-
-    let session_id = Uuid::new_v4().to_string();
-    let local_description = peer_connection
-        .local_description()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("Could not generate local_description"))?;
-
-    signaling
-        .send_offer(
-            session_id.clone(),
-            target_id,
-            encode_sdp(&local_description.sdp),
-        )
-        .await?;
-
-    let (tx_answer, rx_answer) = oneshot::channel();
-
-    signaling
-        .on_answer(session_id, |message| {
-            let _ = tx_answer.send(message.sdp);
-        })
-        .await;
-
-    let remote_desc = match tokio::time::timeout(SDP_ANSWER_TIMEOUT, rx_answer).await {
-        Ok(Ok(sdp)) => sdp,
-        Ok(Err(e)) => {
-            send_task.abort();
-            let _ = peer_connection.close().await;
-            return Err(e.into());
-        }
-        Err(_) => {
-            send_task.abort();
-            let _ = peer_connection.close().await;
-            return Err(anyhow::anyhow!(
-                "等待对方响应连接超时（{}秒）",
-                SDP_ANSWER_TIMEOUT.as_secs()
-            ));
-        }
-    };
-
-    if let Err(e) = status_tx.send(RTCStatus::SdpExchanged).await {
-        send_task.abort();
-        let _ = peer_connection.close().await;
-        return Err(e.into());
-    }
-
-    let remote_desc_sdp = decode_sdp(&remote_desc)?;
-    let candidate_diag = format_candidate_diag(&local_description.sdp, &remote_desc_sdp);
-    tracing::info!("WebRTC SDP exchanged ({candidate_diag})");
-    let answer = RTCSessionDescription::answer(remote_desc_sdp)?;
-
-    peer_connection.set_remote_description(answer).await?;
-
-    let mut send_task = send_task;
     tokio::select! {
         result = &mut send_task => {
             match result {
                 Ok(Ok(_)) => tracing::debug!("Sending done."),
                 Ok(Err(err)) => {
+                    trickle_guard.abort_all();
+                    signaling.unsubscribe_candidates(&session_id).await;
                     let _ = peer_connection.close().await;
                     if !connected_flag.load(Ordering::SeqCst) {
                         return Err(anyhow::anyhow!("{err}（{candidate_diag}）"));
@@ -706,6 +1063,8 @@ pub async fn send_offer(
                     return Err(err);
                 },
                 Err(e) => {
+                    trickle_guard.abort_all();
+                    signaling.unsubscribe_candidates(&session_id).await;
                     let _ = peer_connection.close().await;
                     tracing::error!("Sending error: {e}");
                     return Err(anyhow::anyhow!("Sending error: {e}"));
@@ -716,12 +1075,16 @@ pub async fn send_offer(
             match terminal {
                 Some(PeerTerminalState::Failed(reason)) => {
                     send_task.abort();
+                    trickle_guard.abort_all();
+                    signaling.unsubscribe_candidates(&session_id).await;
                     let _ = peer_connection.close().await;
                     return Err(anyhow::anyhow!("{reason}（{candidate_diag}）"));
                 }
                 Some(PeerTerminalState::Disconnected | PeerTerminalState::Closed) | None => {
                     if !connected_flag.load(Ordering::SeqCst) {
                         send_task.abort();
+                        trickle_guard.abort_all();
+                        signaling.unsubscribe_candidates(&session_id).await;
                         let _ = peer_connection.close().await;
                         return Err(anyhow::anyhow!("P2P/中继连接断开（{candidate_diag}）"));
                     }
@@ -730,6 +1093,8 @@ pub async fn send_offer(
         }
     }
 
+    trickle_guard.abort_all();
+    signaling.unsubscribe_candidates(&session_id).await;
     let _ = status_tx.send(RTCStatus::Finished).await;
     if let Err(e) = data_channel.close().await {
         tracing::error!("Failed to close data channel: {e}");
@@ -755,6 +1120,7 @@ pub async fn accept_offer(
     receiving_tx: mpsc::Sender<RTCFile>,
     mut user_error_tx: mpsc::Receiver<RTCSendFileResponse>,
 ) -> Result<()> {
+    let has_turn = has_turn_server(&ice_servers);
     let (peer_connection, mut done_rx) = create_peer_connection(ice_servers).await?;
 
     let (data_channel_tx, mut data_channel_rx) =
@@ -769,7 +1135,7 @@ pub async fn accept_offer(
         Box::pin(async move {
             // Register on_message before returning so rtc_dc.handle_open() cannot
             // drop the sender's immediate RTCNonceMessage in read_loop.
-            let receive_rx = to_receive_stream(&d, 16);
+            let receive_rx = to_receive_stream(&d, 128);
             let d_clone = Arc::clone(&d);
             d.on_open(Box::new(move || {
                 let _ = data_channel_tx.try_send((d_clone, receive_rx));
@@ -779,8 +1145,100 @@ pub async fn accept_offer(
         })
     }));
 
+    let session_id = offer.session_id.clone();
+    let remote_cand_rx = signaling.subscribe_candidates(session_id.clone()).await;
+    let mut trickle_guard = TrickleAbortGuard::new();
+
+    let (gather_tracker, local_cand_rx) = attach_ice_candidate_tracker(&peer_connection);
+    let remote_desc_sdp = match decode_sdp(&offer.sdp) {
+        Ok(s) => s,
+        Err(e) => {
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(e);
+        }
+    };
+    let remote_desc = match RTCSessionDescription::offer(remote_desc_sdp.clone()) {
+        Ok(d) => d,
+        Err(e) => {
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(e.into());
+        }
+    };
+    if let Err(e) = peer_connection.set_remote_description(remote_desc).await {
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e.into());
+    }
+
+    trickle_guard.push(spawn_remote_trickle_task(
+        Arc::clone(&peer_connection),
+        remote_cand_rx,
+    ));
+
+    let answer = match peer_connection.create_answer(None).await {
+        Ok(a) => a,
+        Err(e) => {
+            trickle_guard.abort_all();
+            signaling.unsubscribe_candidates(&session_id).await;
+            let _ = peer_connection.close().await;
+            return Err(e.into());
+        }
+    };
+
+    let mut gather_complete = peer_connection.gathering_complete_promise().await;
+    if let Err(e) = peer_connection.set_local_description(answer).await {
+        trickle_guard.abort_all();
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e.into());
+    }
+    wait_for_ice_gathering(&mut gather_complete, &gather_tracker, has_turn).await;
+
+    let Some(local_description) = peer_connection.local_description().await else {
+        trickle_guard.abort_all();
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(anyhow::anyhow!("generate local_description failed!"));
+    };
+
+    let candidate_diag = format_candidate_diag(&local_description.sdp, &remote_desc_sdp);
+    tracing::info!("WebRTC SDP answered ({candidate_diag})");
+
+    if let Err(e) = signaling
+        .send_answer(
+            session_id.clone(),
+            offer.peer.id,
+            encode_sdp(&local_description.sdp),
+        )
+        .await
+    {
+        trickle_guard.abort_all();
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e);
+    }
+
+    trickle_guard.push(spawn_local_trickle_task(
+        ManagedSignalingSender {
+            tx: signaling.sender_clone(),
+        },
+        session_id.clone(),
+        offer.peer.id,
+        local_description.sdp.clone(),
+        local_cand_rx,
+    ));
+
+    if let Err(e) = status_tx.send(RTCStatus::SdpExchanged).await {
+        trickle_guard.abort_all();
+        signaling.unsubscribe_candidates(&session_id).await;
+        let _ = peer_connection.close().await;
+        return Err(e.into());
+    }
+
     let connected_flag = Arc::new(AtomicBool::new(false));
-    let receive_task = {
+    let mut receive_task = {
         let status_tx = status_tx.clone();
         let connected_flag = Arc::clone(&connected_flag);
         tokio::spawn(async move {
@@ -1076,7 +1534,7 @@ pub async fn accept_offer(
                         }
                     }
 
-                    let (tx, rx) = mpsc::channel::<Bytes>(4);
+                    let (tx, rx) = mpsc::channel::<Bytes>(64);
 
                     let size = {
                         let entry = file_list.iter().find(|f| f.id == header.id);
@@ -1149,44 +1607,13 @@ pub async fn accept_offer(
         })
     };
 
-    let remote_desc_sdp = decode_sdp(&offer.sdp)?;
-    let remote_desc = RTCSessionDescription::offer(remote_desc_sdp.clone())?;
-    peer_connection.set_remote_description(remote_desc).await?;
-
-    let answer = peer_connection.create_answer(None).await?;
-
-    let mut gather_complete = peer_connection.gathering_complete_promise().await;
-    peer_connection.set_local_description(answer).await?;
-    let _ = gather_complete.recv().await;
-
-    let local_description = peer_connection
-        .local_description()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("generate local_description failed!"))?;
-
-    let candidate_diag = format_candidate_diag(&local_description.sdp, &remote_desc_sdp);
-    tracing::info!("WebRTC SDP answered ({candidate_diag})");
-
-    signaling
-        .send_answer(
-            offer.session_id.clone(),
-            offer.peer.id,
-            encode_sdp(&local_description.sdp),
-        )
-        .await?;
-
-    if let Err(e) = status_tx.send(RTCStatus::SdpExchanged).await {
-        receive_task.abort();
-        let _ = peer_connection.close().await;
-        return Err(e.into());
-    }
-
-    let mut receive_task = receive_task;
     tokio::select! {
         result = &mut receive_task => {
             match result {
                 Ok(Ok(_)) => tracing::debug!("Receiving done."),
                 Ok(Err(err)) => {
+                    trickle_guard.abort_all();
+                    signaling.unsubscribe_candidates(&session_id).await;
                     let _ = peer_connection.close().await;
                     if !connected_flag.load(Ordering::SeqCst) {
                         return Err(anyhow::anyhow!("{err}（{candidate_diag}）"));
@@ -1194,6 +1621,8 @@ pub async fn accept_offer(
                     return Err(err);
                 },
                 Err(e) => {
+                    trickle_guard.abort_all();
+                    signaling.unsubscribe_candidates(&session_id).await;
                     let _ = peer_connection.close().await;
                     tracing::error!("Receiving error: {e}");
                     return Err(anyhow::anyhow!("Receiving error: {e}"));
@@ -1204,12 +1633,16 @@ pub async fn accept_offer(
             match terminal {
                 Some(PeerTerminalState::Failed(reason)) => {
                     receive_task.abort();
+                    trickle_guard.abort_all();
+                    signaling.unsubscribe_candidates(&session_id).await;
                     let _ = peer_connection.close().await;
                     return Err(anyhow::anyhow!("{reason}（{candidate_diag}）"));
                 }
                 Some(PeerTerminalState::Disconnected | PeerTerminalState::Closed) | None => {
                     if !connected_flag.load(Ordering::SeqCst) {
                         receive_task.abort();
+                        trickle_guard.abort_all();
+                        signaling.unsubscribe_candidates(&session_id).await;
                         let _ = peer_connection.close().await;
                         return Err(anyhow::anyhow!("P2P/中继连接断开（{candidate_diag}）"));
                     }
@@ -1219,6 +1652,8 @@ pub async fn accept_offer(
         }
     }
 
+    trickle_guard.abort_all();
+    signaling.unsubscribe_candidates(&session_id).await;
     let _ = status_tx.send(RTCStatus::Finished).await;
     peer_connection.close().await?;
 
@@ -1228,7 +1663,16 @@ pub async fn accept_offer(
 async fn create_peer_connection(
     ice_servers: Vec<IceServerConfig>,
 ) -> Result<(Arc<RTCPeerConnection>, mpsc::Receiver<PeerTerminalState>)> {
-    let api = APIBuilder::new().build();
+    let mut setting_engine = SettingEngine::default();
+    setting_engine.set_ip_filter(Box::new(is_usable_ice_ip));
+    setting_engine.set_srflx_acceptance_min_wait(Some(Duration::from_millis(50)));
+    setting_engine.set_prflx_acceptance_min_wait(Some(Duration::from_millis(100)));
+    setting_engine.set_relay_acceptance_min_wait(Some(Duration::from_millis(250)));
+    setting_engine.set_dtls_replay_protection_window(256);
+
+    let api = APIBuilder::new()
+        .with_setting_engine(setting_engine)
+        .build();
 
     let config = RTCConfiguration {
         ice_servers: to_rtc_ice_servers(ice_servers),
@@ -1452,11 +1896,11 @@ fn is_delimiter(msg: &DataChannelMessage) -> bool {
 
 async fn wait_buffer_empty(data_channel: &Arc<RTCDataChannel>) {
     while data_channel.buffered_amount().await != 0 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
-const CHUNK_SIZE: usize = 16 * 1024; // 16 KiB
+const CHUNK_SIZE: usize = 60 * 1024; // 60 KiB (< DATA_CHANNEL_BUFFER_SIZE = 65535)
 
 /// Process incoming data in chunks of CHUNK_SIZE
 /// The callback returns the same data_channel to avoid re-creating or lifetime issues.
@@ -1543,6 +1987,69 @@ fn to_receive_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_chunk_size_within_datachannel_limit() {
+        assert!(CHUNK_SIZE < u16::MAX as usize);
+        assert!(CHUNK_SIZE >= 32 * 1024);
+    }
+
+    #[test]
+    fn test_is_usable_ice_ip() {
+        assert!(is_usable_ice_ip("192.168.1.10".parse().unwrap()));
+        assert!(is_usable_ice_ip("10.0.0.5".parse().unwrap()));
+        assert!(is_usable_ice_ip("114.114.114.114".parse().unwrap()));
+        assert!(is_usable_ice_ip("2409:8a00::1".parse().unwrap()));
+
+        assert!(!is_usable_ice_ip("0.0.0.0".parse().unwrap()));
+        assert!(!is_usable_ice_ip("::".parse().unwrap()));
+        assert!(!is_usable_ice_ip("127.0.0.1".parse().unwrap()));
+        assert!(!is_usable_ice_ip("::1".parse().unwrap()));
+        assert!(!is_usable_ice_ip("169.254.1.2".parse().unwrap()));
+        assert!(!is_usable_ice_ip("198.18.0.1".parse().unwrap()));
+        assert!(!is_usable_ice_ip("198.19.255.254".parse().unwrap()));
+        assert!(!is_usable_ice_ip("fe80::1".parse().unwrap()));
+        assert!(!is_usable_ice_ip("224.0.0.1".parse().unwrap()));
+        assert!(!is_usable_ice_ip("ff02::1".parse().unwrap()));
+        assert!(!is_usable_ice_ip("255.255.255.255".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_ice_gathering_early_exits_after_srflx() {
+        // Case 1: early exit once srflx arrives and !has_turn (well before hard timeout).
+        let (_gather_tx, mut gather_rx) = mpsc::channel::<()>(1);
+        let tracker = IceGatherTracker::new();
+        let tracker_notify = Arc::clone(&tracker);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            tracker_notify.record(RTCIceCandidateType::Srflx);
+        });
+        let start = tokio::time::Instant::now();
+        wait_for_ice_gathering_with_timeouts(
+            &mut gather_rx,
+            &tracker,
+            false,
+            Duration::from_secs(5),
+            Duration::from_millis(80),
+        )
+        .await;
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // Case 2: immediate return when gather_complete resolves.
+        let (gather_tx2, mut gather_rx2) = mpsc::channel::<()>(1);
+        let tracker2 = IceGatherTracker::new();
+        drop(gather_tx2);
+        let start2 = tokio::time::Instant::now();
+        wait_for_ice_gathering_with_timeouts(
+            &mut gather_rx2,
+            &tracker2,
+            true,
+            Duration::from_secs(5),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(start2.elapsed() < Duration::from_millis(500));
+    }
 
     #[test]
     fn test_summarize_sdp_candidates() {

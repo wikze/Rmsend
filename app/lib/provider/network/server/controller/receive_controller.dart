@@ -23,7 +23,9 @@ import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/selection/selected_receiving_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/native/directories.dart';
+import 'package:localsend_app/util/native/incoming_transfer_notification.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
 import 'package:localsend_app/widget/dialogs/open_file_dialog.dart';
@@ -253,6 +255,50 @@ class ReceiveController {
     });
 
     server.ref.notifier(selectedReceivingFilesProvider).setFiles(files.values.toList());
+
+    if (message == null) {
+      final liveNotificationId = lanLiveNotificationId(sessionId);
+      final senderAlias = senderFavorite?.alias ?? event.info.alias;
+      final summary = formatIncomingFileSummary(files.values.toList());
+      registerIncomingTransferActions(
+        sessionId: sessionId,
+        onAccept: () async {
+          if (server.getStateOrNull()?.session?.sessionId != sessionId) {
+            return;
+          }
+          unawaited(
+            Routerino.context.pushAndRemoveUntilImmediately(
+              removeUntil: ReceivePage,
+              builder: () => ProgressPage(
+                showAppBar: false,
+                closeSessionOnClose: true,
+                sessionId: sessionId,
+              ),
+            ),
+          );
+          await server.ref.notifier(serverProvider).acceptFileRequest({
+            for (final f in files.values) f.id: f.fileName,
+          });
+        },
+        onDecline: () {
+          if (server.getStateOrNull()?.session?.sessionId != sessionId) {
+            return;
+          }
+          server.ref.notifier(serverProvider).declineFileRequest();
+        },
+      );
+      unawaited(
+        showTransferLiveNotificationAndroid(
+          notificationId: liveNotificationId,
+          sessionId: sessionId,
+          phase: 'waiting',
+          title: '收到文件 · $senderAlias',
+          body: summary,
+          shortText: '收到文件',
+          showActions: true,
+        ),
+      );
+    }
 
     // ignore: use_build_context_synchronously, unawaited_futures
     Routerino.context.push(() => ReceivePage(receiveProvider));
@@ -548,6 +594,9 @@ class ReceiveController {
       return;
     }
 
+    unregisterIncomingTransferActions(session.sessionId);
+    unawaited(cancelTransferLiveNotificationAndroid(notificationId: lanLiveNotificationId(session.sessionId)));
+
     if (fileNameMap.isEmpty) {
       // nothing selected, the Rust server responds with 204 and creates no session
       // This usually happens for message transfers
@@ -640,6 +689,8 @@ class ReceiveController {
       return;
     }
 
+    unregisterIncomingTransferActions(session.sessionId);
+    unawaited(cancelTransferLiveNotificationAndroid(notificationId: lanLiveNotificationId(session.sessionId)));
     server.ref.redux(parentIsolateProvider).dispatch(IsolateHttpServerPrepareUploadDecisionAction(config: null));
     closeSession();
   }
@@ -705,6 +756,8 @@ class ReceiveController {
       return;
     }
 
+    unregisterIncomingTransferActions(sessionId);
+    unawaited(cancelTransferLiveNotificationAndroid(notificationId: lanLiveNotificationId(sessionId)));
     TransferNotification.stop(sessionId);
 
     server.setState(
@@ -722,6 +775,8 @@ void _cancelBySender(ServerUtils server) {
     return;
   }
 
+  unregisterIncomingTransferActions(receiveSession.sessionId);
+  unawaited(cancelTransferLiveNotificationAndroid(notificationId: lanLiveNotificationId(receiveSession.sessionId)));
   TransferNotification.stop(receiveSession.sessionId);
 
   if (receiveSession.status == SessionStatus.waiting) {

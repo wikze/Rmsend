@@ -45,7 +45,7 @@ class ServerProfilesNotifier extends Notifier<List<ServerProfile>> {
     final updatedChannels = <ChannelConfig>[];
 
     for (final ch in channels) {
-      if (ch.transport != 'ws' || ch.serverToken.startsWith('tkt_')) {
+      if (ch.transport != 'ws' || ch.serverToken.startsWith('tkt_') || ch.serverManaged) {
         updatedChannels.add(ch);
         continue;
       }
@@ -100,7 +100,11 @@ class ServerProfilesNotifier extends Notifier<List<ServerProfile>> {
     return profile;
   }
 
-  Future<void> updateProfile(ServerProfile profile, {bool syncLinkedChannels = false}) async {
+  Future<List<ServerProfile>> updateProfile(
+    ServerProfile profile, {
+    bool syncLinkedChannels = false,
+    String? onlySyncServerUrlOldNorm,
+  }) async {
     final old = state.firstWhereOrNull((p) => p.id == profile.id);
     final next = [
       for (final p in state) p.id == profile.id ? profile : p,
@@ -108,7 +112,7 @@ class ServerProfilesNotifier extends Notifier<List<ServerProfile>> {
     state = next;
     await _persistence.setServerProfiles(next);
 
-    if (syncLinkedChannels && _ref != null) {
+    if (syncLinkedChannels && _ref != null && onlySyncServerUrlOldNorm == null) {
       final oldNorm = old != null ? ChannelConfig.normalizeServerUrl(old.serverUrl) : null;
       final channels = _ref.read(channelsProvider);
       for (final ch in channels) {
@@ -133,6 +137,34 @@ class ServerProfilesNotifier extends Notifier<List<ServerProfile>> {
               ),
             );
       }
+    } else if (onlySyncServerUrlOldNorm != null && _ref != null) {
+      // Update only server-managed channels belonging to this profile when entry URL changes;
+      // unrelated legacy/personal channels must not be overwritten.
+      final channels = _ref.read(channelsProvider);
+      for (final ch in channels) {
+        if (ch.serverManaged && ch.serverProfileId == profile.id) {
+          await _ref
+              .redux(channelsProvider)
+              .dispatchAsync(
+                UpdateChannelAction(
+                  ch.copyWith(
+                    serverUrl: profile.serverUrl.trim(),
+                    serverToken: profile.serverToken.trim(),
+                  ),
+                ),
+              );
+        }
+      }
+    }
+    return next;
+  }
+
+  /// Replaces local channels belonging to [profileId] (or matching legacy channel ids)
+  /// with a reconciled set, persisting directly without triggering per-channel rename broadcasts.
+  Future<void> applySyncedChannels(ServerProfile profile, List<ChannelConfig> nextChannels) async {
+    await _persistence.setChannels(nextChannels);
+    if (_ref != null) {
+      await _ref.notifier(channelsProvider).applyExternalList(nextChannels);
     }
   }
 

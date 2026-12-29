@@ -50,37 +50,56 @@ ThemeData _getLocalSendTheme(ColorMode colorMode, Color customColor, Brightness 
     fontFamily = null;
   }
 
-  return ThemeData(
-    colorScheme: colorScheme,
-    useMaterial3: true,
-    // same density on all platforms so desktop matches mobile (defaults to compact on desktop)
-    visualDensity: VisualDensity.standard,
-    navigationBarTheme: colorScheme.brightness == Brightness.dark
-        ? NavigationBarThemeData(
-            iconTheme: WidgetStateProperty.all(const IconThemeData(color: Colors.white)),
-          )
-        : null,
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: colorScheme.secondaryContainer,
-      border: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
-      focusedBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
-      enabledBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
-      contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
-    ),
-    elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        foregroundColor: colorScheme.brightness == Brightness.dark ? Colors.white : null,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+  return _withSnackBarTheme(
+    ThemeData(
+      colorScheme: colorScheme,
+      useMaterial3: true,
+      // same density on all platforms so desktop matches mobile (defaults to compact on desktop)
+      visualDensity: VisualDensity.standard,
+      navigationBarTheme: colorScheme.brightness == Brightness.dark
+          ? NavigationBarThemeData(
+              iconTheme: WidgetStateProperty.all(const IconThemeData(color: Colors.white)),
+            )
+          : null,
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: colorScheme.secondaryContainer,
+        border: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
+        focusedBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
+        enabledBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
+        contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
       ),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          foregroundColor: colorScheme.brightness == Brightness.dark ? Colors.white : null,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        ),
       ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        ),
+      ),
+      fontFamily: fontFamily,
     ),
-    fontFamily: fontFamily,
   );
+}
+
+SnackBarThemeData _buildSnackBarTheme(ThemeData base) {
+  final cs = base.colorScheme;
+  return SnackBarThemeData(
+    behavior: SnackBarBehavior.floating,
+    backgroundColor: cs.surfaceContainerHigh,
+    contentTextStyle: base.textTheme.bodyMedium?.copyWith(color: cs.onSurface),
+    actionTextColor: cs.primary,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+  );
+}
+
+ThemeData _withSnackBarTheme(ThemeData theme) {
+  return theme.copyWith(snackBarTheme: _buildSnackBarTheme(theme));
 }
 
 Future<void> updateSystemOverlayStyle(BuildContext context) async {
@@ -204,31 +223,33 @@ ThemeData _getYaruTheme(Brightness brightness) {
 
   InputDecorationThemeData;
 
-  return baseTheme.copyWith(
-    // same density on all platforms so desktop matches mobile (defaults to compact on desktop)
-    visualDensity: VisualDensity.standard,
-    navigationBarTheme: colorScheme.brightness == Brightness.dark
-        ? NavigationBarThemeData(
-            iconTheme: WidgetStateProperty.all(const IconThemeData(color: Colors.white)),
-          )
-        : null,
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: colorScheme.secondaryContainer,
-      border: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
-      focusedBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
-      enabledBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
-      contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
-    ),
-    elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(
-        foregroundColor: colorScheme.brightness == Brightness.dark ? Colors.white : null,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+  return _withSnackBarTheme(
+    baseTheme.copyWith(
+      // same density on all platforms so desktop matches mobile (defaults to compact on desktop)
+      visualDensity: VisualDensity.standard,
+      navigationBarTheme: colorScheme.brightness == Brightness.dark
+          ? NavigationBarThemeData(
+              iconTheme: WidgetStateProperty.all(const IconThemeData(color: Colors.white)),
+            )
+          : null,
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: colorScheme.secondaryContainer,
+        border: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
+        focusedBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
+        enabledBorder: colorScheme.brightness == Brightness.light ? lightInputBorder : darkInputBorder,
+        contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
       ),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          foregroundColor: colorScheme.brightness == Brightness.dark ? Colors.white : null,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        ),
       ),
     ),
   );

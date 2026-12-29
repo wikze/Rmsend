@@ -53,9 +53,11 @@ const _stunServers = 'ls_stun_servers';
 const _channels = 'ls_channels';
 const _webrtcPrivateKey = 'ls_webrtc_private_key';
 const _wanRelayWarnMb = 'ls_wan_relay_warn_mb';
+const _wanDirectRelayMaxMb = 'ls_wan_direct_relay_max_mb';
 const _updateDownloadSource = 'ls_update_download_source';
 const _customUpdateMirrorUrl = 'ls_custom_update_mirror_url';
 const _autoClipboardSync = 'ls_auto_clipboard_sync';
+const _backgroundReceiveEnabled = 'ls_background_receive_enabled';
 const _syncClipboardOnResume = 'ls_sync_clipboard_on_resume';
 const _autoCopyIncomingClipboard = 'ls_auto_copy_incoming_clipboard';
 const _channelMessages = 'ls_channel_messages';
@@ -65,6 +67,8 @@ const _shizukuBackgroundClipboard = 'ls_shizuku_background_clipboard';
 const _serverProfiles = 'ls_server_profiles';
 const _serverProfilesMigrated = 'ls_server_profiles_migrated';
 const _lastServerProfileId = 'ls_last_server_profile_id';
+const _controlTombstonesPrefix = 'ls_control_tombstones_';
+const _controlRevokedPrefix = 'ls_control_revoked_';
 
 // Received file history
 const _receiveHistory = 'ls_receive_history';
@@ -122,6 +126,9 @@ class PersistenceService {
   final bool isFirstAppStart;
 
   PersistenceService._(this._prefs, this.isFirstAppStart);
+
+  @visibleForTesting
+  PersistenceService.forTesting(this._prefs) : isFirstAppStart = false;
 
   static Future<PersistenceService> initialize({
     required bool supportsDynamicColors,
@@ -292,12 +299,39 @@ class PersistenceService {
     await _prefs.setString(_webrtcPrivateKey, key);
   }
 
+  Set<String> getControlDeletedChannelIds(String profileId) {
+    return (_prefs.getStringList('$_controlTombstonesPrefix$profileId') ?? const []).toSet();
+  }
+
+  Future<void> setControlDeletedChannelIds(String profileId, Set<String> ids) async {
+    await _prefs.setStringList('$_controlTombstonesPrefix$profileId', ids.toList());
+  }
+
+  bool isControlDeviceRevoked(String profileId) {
+    return _prefs.getBool('$_controlRevokedPrefix$profileId') ?? false;
+  }
+
+  Future<void> setControlDeviceRevoked(String profileId, bool revoked) async {
+    await _prefs.setBool('$_controlRevokedPrefix$profileId', revoked);
+  }
+
   int getWanRelayWarnMb() {
     return _prefs.getInt(_wanRelayWarnMb) ?? 50;
   }
 
   Future<void> setWanRelayWarnMb(int mb) async {
     await _prefs.setInt(_wanRelayWarnMb, mb < 0 ? 0 : mb);
+  }
+
+  int getWanDirectRelayMaxMb() {
+    // 32 MiB stays well inside the server's 50 MiB encrypted relay limit while
+    // letting typical 10-32 MiB files use the fast direct HTTP relay instead of
+    // WebRTC/TURN. Users can still lower it (or set 0) in channel settings.
+    return _prefs.getInt(_wanDirectRelayMaxMb) ?? 32;
+  }
+
+  Future<void> setWanDirectRelayMaxMb(int mb) async {
+    await _prefs.setInt(_wanDirectRelayMaxMb, mb < 0 ? 0 : mb);
   }
 
   String getUpdateDownloadSource() {
@@ -318,6 +352,14 @@ class PersistenceService {
 
   bool isAutoClipboardSyncEnabled() {
     return _prefs.getBool(_autoClipboardSync) ?? false;
+  }
+
+  bool isBackgroundReceiveEnabled() {
+    return _prefs.getBool(_backgroundReceiveEnabled) ?? false;
+  }
+
+  Future<void> setBackgroundReceiveEnabled(bool value) async {
+    await _prefs.setBool(_backgroundReceiveEnabled, value);
   }
 
   Future<void> setAutoClipboardSyncEnabled(bool value) async {

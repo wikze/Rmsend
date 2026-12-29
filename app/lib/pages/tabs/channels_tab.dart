@@ -6,12 +6,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/model/persistence/channel_config.dart';
+import 'package:localsend_app/model/persistence/server_address.dart';
 import 'package:localsend_app/model/persistence/server_profile.dart';
+import 'package:localsend_app/pages/control_plane/server_control_pages.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/server_profiles_page.dart';
 import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/control_plane/control_plane_service.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
@@ -69,16 +72,95 @@ class ChannelsTab extends StatefulWidget {
 
 class ChannelsTabState extends State<ChannelsTab> with Refena {
   late int _warnMb;
+  late int _directRelayMaxMb;
 
   bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
 
   @override
   void initState() {
     super.initState();
-    _warnMb = ref.read(persistenceProvider).getWanRelayWarnMb();
+    final persistence = ref.read(persistenceProvider);
+    _warnMb = persistence.getWanRelayWarnMb();
+    _directRelayMaxMb = persistence.getWanDirectRelayMaxMb();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ref.notifier(controlPlaneProvider).startAllKnownPushes();
+    });
+  }
+
+  /// Single-box entry for adding channels or servers (M1).
+  /// Supports: bare IP/domain (connects & claims / requests owner), `rmsend://server?...`,
+  /// `rmsend://channel?...` single-channel link, or manual legacy channel edit.
+  Future<void> openSmartAddSheet() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.bolt_outlined, color: Colors.blue),
+              title: const Text('连接服务器（只需填 IP / 地址）'),
+              subtitle: const Text('自动认领为所有者或向已有所有者发起批准申请，自动同步频道'),
+              onTap: () => Navigator.pop(ctx, 'server'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.link, color: Colors.teal),
+              title: const Text('导入朋友分享的单个频道链接 / 邀请'),
+              subtitle: const Text('支持 rmsend://channel 链接、二维码或频道分享文本'),
+              onTap: () => Navigator.pop(ctx, 'channel_link'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.tune, color: Colors.grey),
+              title: const Text('高级：手动填写频道 / 旧版服务器参数'),
+              subtitle: const Text('自定义 channelId、密码、令牌、STUN/TURN 或免服务器 MQTT'),
+              onTap: () => Navigator.pop(ctx, 'manual'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'server':
+        await openSingleBoxServerDialog();
+        break;
+      case 'channel_link':
+        await openImportDialog();
+        break;
+      case 'manual':
+        await openAddOrEditDialog();
+        break;
+    }
+  }
+
+  Future<AddServerOutcome?> openSingleBoxServerDialog({String? initialValue}) async {
+    final outcome = await AddServerDialog.show(context, initialValue: initialValue);
+    if (!mounted || outcome == null) return outcome;
+    if (outcome.isSuccess && outcome.profile != null) {
+      context.showSnackBar(outcome.message);
+      await openServerControlDetail(context, outcome.profile!);
+    } else if (outcome.kind == AddServerOutcomeKind.legacyServer && outcome.profile != null) {
+      context.showSnackBar(outcome.message);
+    } else if (outcome.kind == AddServerOutcomeKind.legacyServer && outcome.profile == null) {
+      context.showSnackBar(outcome.message);
+    } else if (outcome.kind == AddServerOutcomeKind.encryptedLinkNeedsPassword && outcome.encryptedPayload != null) {
+      await showServerConfigImportDialog(context, ref);
+    } else if (outcome.kind == AddServerOutcomeKind.pendingApproval) {
+      context.showSnackBar('申请已提交，请在服务器详情页查看进度');
+      if (outcome.profile != null) {
+        await openServerControlDetail(context, outcome.profile!);
+      }
+    }
+    return outcome;
   }
 
   Future<void> openAddOrEditDialog([ChannelConfig? existing]) async {
+    if (existing != null && existing.serverManaged && existing.serverProfileId != null) {
+      final profile = ref.read(serverProfilesProvider).where((p) => p.id == existing.serverProfileId).firstOrNull;
+      if (profile != null && profile.isControlPlaneManaged) {
+        await openServerControlDetail(context, profile);
+        return;
+      }
+    }
     final profiles = ref.read(serverProfilesProvider);
     final lastProfileId = ref.notifier(serverProfilesProvider).lastUsedProfileId;
     final hasPersonalChannel = ref.read(channelsProvider).any((c) => c.isPersonal);
@@ -138,6 +220,25 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
     if (result.shareAfter && mounted) {
       await _openShareDialog(result.channel);
     }
+  }
+
+  /// Public helper so global single-box paste (e.g. home page / server page) can route any link.
+  Future<void> importAnyShareLink(String raw) async {
+    final parsedAddr = parseServerAddress(raw);
+    if (parsedAddr.kind == ServerAddressKind.channelShareUri && parsedAddr.channelShare != null) {
+      await _importParsedChannel(parsedAddr.channelShare!, sourceLabel: '');
+      return;
+    }
+    if (parsedAddr.plainServer != null || parsedAddr.encryptedServerPayload != null) {
+      final plain = parsedAddr.plainServer;
+      if (plain != null && plain.claimCode != null) {
+        await openSingleBoxServerDialog(initialValue: raw);
+        return;
+      }
+      await showServerConfigImportDialog(context, ref, initialRaw: raw);
+      return;
+    }
+    context.showSnackBar('链接格式无效');
   }
 
   Future<void> _importParsedChannel(ChannelConfig parsed, {required String sourceLabel}) async {
@@ -295,20 +396,38 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
   }
 
   Future<void> _editWarnThreshold() async {
-    final controller = TextEditingController(text: _warnMb.toString());
-    final result = await showDialog<int>(
+    final directController = TextEditingController(text: _directRelayMaxMb.toString());
+    final warnController = TextEditingController(text: _warnMb.toString());
+    final result = await showDialog<(int, int)>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-        title: const Text('外网传输大小提醒阈值'),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: '阈值 (MB)',
-            helperText: '超过此大小将弹窗提醒中继流量消耗；设为 0 表示不提醒。',
-            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          ),
+        title: const Text('外网传输阈值设置'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: directController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: '服务器直传上限 (MB)',
+                helperText: '≤ 此大小的外网文件优先走自建服务器加密二进制直传（秒弹确认、免打洞）；设为 0 表示关闭直传，一律走 P2P。',
+                helperMaxLines: 3,
+                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: warnController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: '外网大文件提醒阈值 (MB)',
+                helperText: '超过此大小发送前将弹窗提醒流量消耗；设为 0 表示不提醒。',
+                helperMaxLines: 2,
+                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -317,9 +436,10 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
           ),
           FilledButton(
             onPressed: () {
-              final parsed = int.tryParse(controller.text.trim());
-              if (parsed != null && parsed >= 0) {
-                Navigator.of(dialogContext).pop(parsed);
+              final directParsed = int.tryParse(directController.text.trim());
+              final warnParsed = int.tryParse(warnController.text.trim());
+              if (directParsed != null && directParsed >= 0 && warnParsed != null && warnParsed >= 0) {
+                Navigator.of(dialogContext).pop((directParsed, warnParsed));
               }
             },
             child: const Text('保存'),
@@ -327,11 +447,18 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
         ],
       ),
     );
-    controller.dispose();
+    directController.dispose();
+    warnController.dispose();
     if (result != null) {
-      await ref.read(persistenceProvider).setWanRelayWarnMb(result);
+      final (nextDirect, nextWarn) = result;
+      final persistence = ref.read(persistenceProvider);
+      await persistence.setWanDirectRelayMaxMb(nextDirect);
+      await persistence.setWanRelayWarnMb(nextWarn);
       if (mounted) {
-        setState(() => _warnMb = result);
+        setState(() {
+          _directRelayMaxMb = nextDirect;
+          _warnMb = nextWarn;
+        });
       }
     }
   }
@@ -344,6 +471,76 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
   }
 
   Future<void> _confirmDelete(ChannelConfig channel) async {
+    // Server-managed channels distinguish clearly between local removal and global server deletion.
+    if (channel.serverManaged && channel.serverProfileId != null) {
+      final profile = ref.read(serverProfilesProvider).where((p) => p.id == channel.serverProfileId).firstOrNull;
+      final isOwner = profile?.isControlPlaneOwner == true;
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+          title: const Text('删除服务器频道'),
+          content: const Text('这是由服务器统一管理的频道，请选择删除方式：\n\n• 从本机移除：只删除本机显示与自动连接，服务器和其他设备不受影响。\n• 全局删除服务器频道：从服务器删除，所有所有者设备都会移除该频道并吊销访客票据。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('取消'),
+            ),
+            if (isOwner)
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop('global'),
+                child: const Text('全局删除…', style: TextStyle(color: Colors.red)),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop('local'),
+              child: const Text('仅从本机移除'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null) return;
+      final svc = ref.notifier(controlPlaneProvider);
+      if (choice == 'local') {
+        await svc.removeChannelLocalOnly(channel.serverProfileId!, channel);
+        if (mounted) context.showSnackBar('已从本机移除');
+      } else if (choice == 'global') {
+        final confirmCtrl = TextEditingController();
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => StatefulBuilder(
+            builder: (ctx, setSt) => AlertDialog(
+              title: const Text('确认全局删除'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('所有设备将移除「${channel.name}」。请输入频道名称确认：'),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: confirmCtrl,
+                    onChanged: (_) => setSt(() {}),
+                    decoration: InputDecoration(hintText: channel.name),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+                FilledButton(
+                  onPressed: confirmCtrl.text.trim() == channel.name ? () => Navigator.pop(ctx, true) : null,
+                  child: const Text('全局删除'),
+                ),
+              ],
+            ),
+          ),
+        );
+        confirmCtrl.dispose();
+        if (ok == true && mounted) {
+          final res = await svc.globalDeleteServerChannel(channel.serverProfileId!, channel, confirmName: channel.name);
+          if (mounted) context.showSnackBar(res.message ?? '已处理');
+        }
+      }
+      return;
+    }
+
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -429,9 +626,10 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                 ),
               ),
               Tooltip(
-                message: '添加频道',
+                message: '添加服务器或频道',
                 child: CustomIconButton(
-                  onPressed: () => openAddOrEditDialog(),
+                  key: const Key('channels_header_smart_add'),
+                  onPressed: openSmartAddSheet,
                   child: const Icon(Icons.add),
                 ),
               ),
@@ -465,7 +663,7 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _warnMb > 0 ? '外网大文件提醒阈值：${_warnMb}MB' : '外网大文件提醒：已关闭',
+                      '服务器直传：${_directRelayMaxMb > 0 ? "≤${_directRelayMaxMb}MB" : "已关闭"} · 大文件提醒：${_warnMb > 0 ? "${_warnMb}MB" : "已关闭"}',
                       style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                     ),
                   ],
@@ -490,9 +688,10 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                 label: const Text('扫码添加'),
               ),
             FilledButton.tonalIcon(
-              onPressed: () => openAddOrEditDialog(),
+              key: const Key('channels_primary_add'),
+              onPressed: openSmartAddSheet,
               icon: const Icon(Icons.add, size: 18),
-              label: const Text('添加频道'),
+              label: const Text('添加服务器 / 频道'),
             ),
             OutlinedButton.icon(
               onPressed: openImportDialog,
@@ -511,6 +710,28 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
             ),
           ],
         ),
+        // Direct entry to the server control plane (device approval / channel
+        // management / legacy migration) instead of burying it in 服务器管理.
+        for (final p in ref.watch(serverProfilesProvider).where((p) => p.isControlPlaneManaged))
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: RmsendSectionCard(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  p.isControlPlaneOwner ? Icons.verified_user_outlined : Icons.hourglass_top,
+                  color: theme.colorScheme.primary,
+                ),
+                title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  p.isControlPlaneOwner ? '服务器所有者 · 设备审批 / 频道管理 / 迁移旧频道' : '等待所有者批准 · 点此查看进度',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => openServerControlDetail(context, p),
+              ),
+            ),
+          ),
         const SizedBox(height: 12),
         if (channels.isEmpty)
           RmsendSectionCard(
@@ -542,9 +763,14 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                         label: const Text('扫码添加'),
                       ),
                     FilledButton.tonalIcon(
+                      onPressed: openSingleBoxServerDialog,
+                      icon: const Icon(Icons.bolt, size: 18),
+                      label: const Text('只填 IP 连接服务器'),
+                    ),
+                    OutlinedButton.icon(
                       onPressed: () => openAddOrEditDialog(),
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('手动添加'),
+                      icon: const Icon(Icons.tune, size: 18),
+                      label: const Text('高级手动添加'),
                     ),
                     OutlinedButton.icon(
                       onPressed: openImportDialog,
@@ -634,6 +860,8 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                       ),
                       if (channel.transport == 'mqtt')
                         const RmsendStatusPill(label: '免服务器 · 公共信令', color: Colors.indigo, icon: Icons.public_outlined)
+                      else if (channel.serverManaged)
+                        const RmsendStatusPill(label: '服务器托管 · 自动同步', color: Colors.blue, icon: Icons.cloud_sync_outlined)
                       else if (channel.serverProfileId == null)
                         const RmsendStatusPill(label: '外部频道', color: Colors.purple),
                       if (channel.turnUrl.trim().isNotEmpty) const RmsendStatusPill(label: 'TURN 中继', color: Colors.blueGrey),
@@ -680,8 +908,8 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
                       TextButton.icon(
                         style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                         onPressed: () => openAddOrEditDialog(channel),
-                        icon: const Icon(Icons.edit_outlined, size: 17),
-                        label: const Text('编辑'),
+                        icon: Icon(channel.serverManaged ? Icons.cloud_sync_outlined : Icons.edit_outlined, size: 17),
+                        label: Text(channel.serverManaged ? '同步管理' : '编辑'),
                       ),
                       IconButton(
                         tooltip: '删除',
