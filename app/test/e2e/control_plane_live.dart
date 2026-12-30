@@ -1,9 +1,9 @@
 // Live end-to-end test: real Rust `server` binary <-> Dart `ControlPlaneClient`.
 //
 // Run (from repo root or app/):
-//   dart run app/test/e2e/control_plane_live_test.dart
+//   dart run app/test/e2e/control_plane_live.dart
 //   # or from app/:
-//   dart run test/e2e/control_plane_live_test.dart
+//   dart run test/e2e/control_plane_live.dart
 //
 // Optional environment variables:
 //   RMSEND_SERVER_BIN     Path to the built Rust server binary

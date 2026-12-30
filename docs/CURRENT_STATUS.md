@@ -176,7 +176,7 @@ WAN 的四条数据路由与阈值（全部是路由/分片常量，**不是限�
 | 控制面 | [control_plane_client.dart](../app/lib/provider/control_plane/control_plane_client.dart) · [control_plane_service.dart](../app/lib/provider/control_plane/control_plane_service.dart) · [channel_sync_merge.dart](../app/lib/provider/control_plane/channel_sync_merge.dart) · [server_address.dart](../app/lib/model/persistence/server_address.dart) | 客户端控制面 |
 | 服务端 | [server/src/control/](../server/src/control/) · [main.rs](../server/src/main.rs) · [ws_controller.rs](../server/src/controller/ws_controller.rs) · [relay_controller.rs](../server/src/controller/relay_controller.rs) | 控制面、路由、信令、relay |
 | 部署 | [server/install.sh](../server/install.sh) · [server/README.md](../server/README.md) | 一键安装/升级/回滚与说明 |
-| 测试 | [signaling_connection_test.dart](../app/test/unit/provider/signaling_connection_test.dart) · [direct_relay_test.dart](../app/test/unit/provider/direct_relay_test.dart) · [file_fallback_test.dart](../app/test/unit/provider/file_fallback_test.dart) · [control_plane_live_test.dart](../app/test/e2e/control_plane_live_test.dart) | 最新 22 项 / 历史 E2E |
+| 测试 | [signaling_connection_test.dart](../app/test/unit/provider/signaling_connection_test.dart) · [direct_relay_test.dart](../app/test/unit/provider/direct_relay_test.dart) · [file_fallback_test.dart](../app/test/unit/provider/file_fallback_test.dart) · [control_plane_live.dart](../app/test/e2e/control_plane_live.dart) | 最新 22 项 / 历史 E2E |
 | 历史方案 | [HISTORY.md](HISTORY.md) | Android 后台接收、WAN 与 R4 的方案、验收口径与实验记录已并入 |
 
 ## 8. 常用命令

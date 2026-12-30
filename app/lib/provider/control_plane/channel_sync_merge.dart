@@ -61,7 +61,10 @@ class SnapshotMergeResult {
   final List<ChannelConfig> channels;
   final Set<String> deletedChannelIds;
 
-  const SnapshotMergeResult({required this.channels, required this.deletedChannelIds});
+  const SnapshotMergeResult({
+    required this.channels,
+    required this.deletedChannelIds,
+  });
 }
 
 SnapshotMergeResult mergeFullSnapshot({
@@ -133,7 +136,10 @@ SnapshotMergeResult mergeFullSnapshot({
     );
   }
 
-  return SnapshotMergeResult(channels: [...others, ...resultManaged], deletedChannelIds: deleted);
+  return SnapshotMergeResult(
+    channels: [...others, ...resultManaged],
+    deletedChannelIds: deleted,
+  );
 }
 
 /// Applies incremental events from [SyncResponse.events] onto the current local list.
@@ -158,20 +164,26 @@ SnapshotMergeResult mergeIncrementalEvents({
         final deletedAt = (event.payload['deletedAt'] as num?)?.toInt();
         if (deletedAt != null) {
           deleted.add(cid);
-          list.removeWhere((c) => c.serverManaged && c.serverProfileId == profileId && c.channelId == cid);
+          list.removeWhere(
+            (c) => c.serverManaged && c.serverProfileId == profileId && c.channelId == cid,
+          );
           break;
         }
         // If deleted in a later event within same batch, still apply in order and let later delete remove it.
         deleted.remove(cid);
-        var idx = list.indexWhere((c) => c.serverManaged && c.serverProfileId == profileId && c.channelId == cid);
+        var idx = list.indexWhere(
+          (c) => c.serverManaged && c.serverProfileId == profileId && c.channelId == cid,
+        );
         if (idx < 0) {
           // Adopt matching legacy channel from this server in place (keep local id for chat history).
-          idx = list.indexWhere((c) =>
-              !c.serverManaged &&
-              c.transport == 'ws' &&
-              !c.serverToken.startsWith('tkt_') &&
-              c.channelId == cid &&
-              (c.serverProfileId == profileId || ChannelConfig.normalizeServerUrl(c.serverUrl) == normServerUrl));
+          idx = list.indexWhere(
+            (c) =>
+                !c.serverManaged &&
+                c.transport == 'ws' &&
+                !c.serverToken.startsWith('tkt_') &&
+                c.channelId == cid &&
+                (c.serverProfileId == profileId || ChannelConfig.normalizeServerUrl(c.serverUrl) == normServerUrl),
+          );
         }
         // If payload lacks plaintext password (e.g. rename-only event from older server), keep local password
         // (works for both already-managed and on-the-fly adopted legacy channels).
@@ -202,7 +214,9 @@ SnapshotMergeResult mergeIncrementalEvents({
         if (cid == null || cid.isEmpty) break;
         deleted.add(cid);
         // Remove managed channels on global delete. (Locally-adopted legacy channels also carry serverManaged=true.)
-        list.removeWhere((c) => c.serverManaged && c.serverProfileId == profileId && c.channelId == cid);
+        list.removeWhere(
+          (c) => c.serverManaged && c.serverProfileId == profileId && c.channelId == cid,
+        );
         break;
       default:
         break;

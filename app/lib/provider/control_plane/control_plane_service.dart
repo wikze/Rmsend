@@ -18,7 +18,6 @@ import 'package:logging/logging.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:uuid/uuid.dart';
 
-
 final _logger = Logger('ControlPlane');
 
 /// Observable state for a single server's control-plane connection.
@@ -116,7 +115,13 @@ class AddServerOutcome {
   final PendingApprovalInfo? pendingApproval;
   final String? encryptedPayload;
 
-  const AddServerOutcome({required this.kind, this.profile, required this.message, this.pendingApproval, this.encryptedPayload});
+  const AddServerOutcome({
+    required this.kind,
+    this.profile,
+    required this.message,
+    this.pendingApproval,
+    this.encryptedPayload,
+  });
 
   bool get isSuccess => kind == AddServerOutcomeKind.claimedOwner || kind == AddServerOutcomeKind.addedActiveOwner;
 }
@@ -128,7 +133,12 @@ class ChannelOperationResult {
   final RemoteChannel? channel;
   final bool conflict;
 
-  const ChannelOperationResult({required this.ok, this.message, this.channel, this.conflict = false});
+  const ChannelOperationResult({
+    required this.ok,
+    this.message,
+    this.channel,
+    this.conflict = false,
+  });
 
   factory ChannelOperationResult.success(RemoteChannel ch, [String? msg]) => ChannelOperationResult(ok: true, channel: ch, message: msg);
   factory ChannelOperationResult.failure(String msg, {bool conflict = false}) => ChannelOperationResult(ok: false, message: msg, conflict: conflict);
@@ -162,7 +172,12 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     ProbeFunction? probeFn,
     ControlPlaneClientFactory? clientFactory,
     String? deviceNameOverride,
-  }) : _probeFn = probeFn ?? ((entry) => ControlPlaneClient.probe(entryUrl: entry, timeout: const Duration(seconds: 8))),
+  }) : _probeFn =
+           probeFn ??
+           ((entry) => ControlPlaneClient.probe(
+             entryUrl: entry,
+             timeout: const Duration(seconds: 8),
+           )),
        _clientFactory = clientFactory ?? ((entry, signer) => ControlPlaneClient(entryUrl: entry, signer: signer)),
        deviceNameOverride = deviceNameOverride ?? '';
 
@@ -175,7 +190,11 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     return const {};
   }
 
-  ServerControlState stateFor(String profileId) => state[profileId] ?? ServerControlState(revoked: _persistence.isControlDeviceRevoked(profileId));
+  ServerControlState stateFor(String profileId) =>
+      state[profileId] ??
+      ServerControlState(
+        revoked: _persistence.isControlDeviceRevoked(profileId),
+      );
 
   void _setState(String profileId, ServerControlState next) {
     state = {...state, profileId: next};
@@ -220,12 +239,25 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
     final pair = await _identity.loadKeyPair(profile.id);
     if (pair == null) return;
-    _startPendingPolling(profile, creds: DeviceAuthCredentials(deviceId: deviceId, privateKeyPem: pair.privateKeyPem));
+    _startPendingPolling(
+      profile,
+      creds: DeviceAuthCredentials(
+        deviceId: deviceId,
+        privateKeyPem: pair.privateKeyPem,
+      ),
+    );
   }
 
   void timerCleanupExpired(ServerProfile profile) {
-    _setState(profile.id, stateFor(profile.id).copyWith(clearPendingApproval: true, message: '申请已过期，请重新添加服务器'));
-    unawaited(_ref.notifier(serverProfilesProvider).updateProfile(profile.copyWith(role: 'expired')));
+    _setState(
+      profile.id,
+      stateFor(
+        profile.id,
+      ).copyWith(clearPendingApproval: true, message: '申请已过期，请重新添加服务器'),
+    );
+    unawaited(
+      _ref.notifier(serverProfilesProvider).updateProfile(profile.copyWith(role: 'expired')),
+    );
   }
 
   Future<void> onAppResumed() async {
@@ -250,15 +282,27 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
   }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) {
-      return const AddServerOutcome(kind: AddServerOutcomeKind.failed, message: '请输入服务器地址或分享链接');
+      return const AddServerOutcome(
+        kind: AddServerOutcomeKind.failed,
+        message: '请输入服务器地址或分享链接',
+      );
     }
 
-    final parsed = parseServerAddress(trimmed, allowPlaintextForLoopback: allowPlaintextForLoopback);
+    final parsed = parseServerAddress(
+      trimmed,
+      allowPlaintextForLoopback: allowPlaintextForLoopback,
+    );
     if (parsed.isPlaintextRejected) {
-      return AddServerOutcome(kind: AddServerOutcomeKind.failed, message: parsed.errorMessage ?? '地址格式无效');
+      return AddServerOutcome(
+        kind: AddServerOutcomeKind.failed,
+        message: parsed.errorMessage ?? '地址格式无效',
+      );
     }
     if (!parsed.isValid) {
-      return AddServerOutcome(kind: AddServerOutcomeKind.failed, message: parsed.errorMessage ?? '无法识别该服务器地址');
+      return AddServerOutcome(
+        kind: AddServerOutcomeKind.failed,
+        message: parsed.errorMessage ?? '无法识别该服务器地址',
+      );
     }
 
     // Channel share links (`rmsend://channel?d=...`) bypass server-level onboarding and import a single channel directly.
@@ -319,7 +363,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
           message: legacy.message,
         );
       }
-      return AddServerOutcome(kind: AddServerOutcomeKind.legacyServer, message: legacy.message);
+      return AddServerOutcome(
+        kind: AddServerOutcomeKind.legacyServer,
+        message: legacy.message,
+      );
     }
 
     return AddServerOutcome(
@@ -334,7 +381,11 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     return _ref.notifier(serverProfilesProvider).addProfile(profile);
   }
 
-  Future<AddServerOutcome> completeDecryptedServerProfile(ServerProfile decrypted, {String? claimCode, String? deviceName}) async {
+  Future<AddServerOutcome> completeDecryptedServerProfile(
+    ServerProfile decrypted, {
+    String? claimCode,
+    String? deviceName,
+  }) async {
     final entry = decrypted.entryUrl ?? ServerProfile.entryUrlFromWs(decrypted.serverUrl);
     final res = await _probeFn(entry);
     if (res.ok && !res.isLegacyServer) {
@@ -349,9 +400,16 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
     if (res.isLegacyServer) {
       final saved = await _saveLegacyProfile(decrypted);
-      return AddServerOutcome(kind: AddServerOutcomeKind.legacyServer, profile: saved, message: res.message);
+      return AddServerOutcome(
+        kind: AddServerOutcomeKind.legacyServer,
+        profile: saved,
+        message: res.message,
+      );
     }
-    return AddServerOutcome(kind: AddServerOutcomeKind.failed, message: res.message);
+    return AddServerOutcome(
+      kind: AddServerOutcomeKind.failed,
+      message: res.message,
+    );
   }
 
   Future<AddServerOutcome> _registerAgainstCapability({
@@ -430,10 +488,21 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
         final synced = await _applyFullSync(
           profile,
           client,
-          creds: DeviceAuthCredentials(deviceId: reg.deviceId, privateKeyPem: pair.privateKeyPem),
+          creds: DeviceAuthCredentials(
+            deviceId: reg.deviceId,
+            privateKeyPem: pair.privateKeyPem,
+          ),
         );
         final effectiveProfile = synced.profile;
-        _setState(profileId, stateFor(profileId).copyWith(busy: false, revoked: false, clearPendingApproval: true, clearMessage: true));
+        _setState(
+          profileId,
+          stateFor(profileId).copyWith(
+            busy: false,
+            revoked: false,
+            clearPendingApproval: true,
+            clearMessage: true,
+          ),
+        );
         _ensurePush(effectiveProfile!);
         return AddServerOutcome(
           kind: existingForServer != null ? AddServerOutcomeKind.addedActiveOwner : AddServerOutcomeKind.claimedOwner,
@@ -460,10 +529,18 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
         expiresAt: info.expiresAtEpochSec,
         publicKeyPem: pair.publicKeyPem,
       );
-      _setState(profileId, stateFor(profileId).copyWith(pendingApproval: info, message: '等待已在线的所有者设备批准'));
+      _setState(
+        profileId,
+        stateFor(
+          profileId,
+        ).copyWith(pendingApproval: info, message: '等待已在线的所有者设备批准'),
+      );
       _startPendingPolling(
         profile,
-        creds: DeviceAuthCredentials(deviceId: reg.deviceId, privateKeyPem: pair.privateKeyPem),
+        creds: DeviceAuthCredentials(
+          deviceId: reg.deviceId,
+          privateKeyPem: pair.privateKeyPem,
+        ),
       );
       return AddServerOutcome(
         kind: AddServerOutcomeKind.pendingApproval,
@@ -476,11 +553,19 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
       if (!regExistsLocally(profileId)) {
         await _safeRemoveProfile(profileId);
       }
-      _logger.warning('registerDevice failed on $entryUrl: code=${e.code} status=${e.statusCode}');
-      return AddServerOutcome(kind: AddServerOutcomeKind.failed, message: _humanizeControlError(e));
+      _logger.warning(
+        'registerDevice failed on $entryUrl: code=${e.code} status=${e.statusCode}',
+      );
+      return AddServerOutcome(
+        kind: AddServerOutcomeKind.failed,
+        message: _humanizeControlError(e),
+      );
     } catch (e) {
       _logger.warning('addOrConnectServer exception: $e');
-      return AddServerOutcome(kind: AddServerOutcomeKind.failed, message: '连接或注册设备时发生错误：$e');
+      return AddServerOutcome(
+        kind: AddServerOutcomeKind.failed,
+        message: '连接或注册设备时发生错误：$e',
+      );
     } finally {
       client.close();
     }
@@ -496,10 +581,16 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     await _persistence.setServerProfiles(next);
   }
 
-  void _startPendingPolling(ServerProfile profile, {required DeviceAuthCredentials creds}) {
+  void _startPendingPolling(
+    ServerProfile profile, {
+    required DeviceAuthCredentials creds,
+  }) {
     _pollTimers[profile.id]?.cancel();
     // Dedicated client: the registration client is closed by the caller's finally block.
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     var attempts = 0;
     var inFlight = false;
 
@@ -524,7 +615,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
         return;
       }
       try {
-        final res = await client.getRequestStatus(creds: creds, requestId: info.requestId);
+        final res = await client.getRequestStatus(
+          creds: creds,
+          requestId: info.requestId,
+        );
         final status = (res['status'] as String?) ?? '';
         if (status == 'approved') {
           timer.cancel();
@@ -533,15 +627,29 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
           await _identity.saveDeviceId(profile.id, creds.deviceId);
           final activeProfile = profile.copyWith(role: 'owner');
           await _ref.notifier(serverProfilesProvider).updateProfile(activeProfile);
-          _setState(profile.id, stateFor(profile.id).copyWith(clearPendingApproval: true, message: '所有者已批准！正在同步频道配置…'));
+          _setState(
+            profile.id,
+            stateFor(
+              profile.id,
+            ).copyWith(clearPendingApproval: true, message: '所有者已批准！正在同步频道配置…'),
+          );
           final freshPair = await _identity.ensureKeyPair(profile.id);
-          final c = _clientFactory(stateForEntry(profile, res), _identity.signer);
+          final c = _clientFactory(
+            stateForEntry(profile, res),
+            _identity.signer,
+          );
           final syncRes = await _applyFullSync(
             activeProfile,
             c,
-            creds: DeviceAuthCredentials(deviceId: creds.deviceId, privateKeyPem: freshPair.privateKeyPem),
+            creds: DeviceAuthCredentials(
+              deviceId: creds.deviceId,
+              privateKeyPem: freshPair.privateKeyPem,
+            ),
           );
-          _setState(profile.id, stateFor(profile.id).copyWith(clearMessage: true));
+          _setState(
+            profile.id,
+            stateFor(profile.id).copyWith(clearMessage: true),
+          );
           if (syncRes.profile != null) _ensurePush(syncRes.profile!);
           c.close();
           client.close();
@@ -555,7 +663,9 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
               message: status == 'rejected' ? '所有者拒绝了本设备的连接申请' : '申请已过期，请重新添加服务器',
             ),
           );
-          final updated = profile.copyWith(role: status == 'rejected' ? 'rejected' : 'expired');
+          final updated = profile.copyWith(
+            role: status == 'rejected' ? 'rejected' : 'expired',
+          );
           await _ref.notifier(serverProfilesProvider).updateProfile(updated);
           client.close();
         }
@@ -564,7 +674,9 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
       }
     }
 
-    _pollTimers[profile.id] = Timer.periodic(const Duration(seconds: 4), (timer) async {
+    _pollTimers[profile.id] = Timer.periodic(const Duration(seconds: 4), (
+      timer,
+    ) async {
       if (inFlight) return;
       inFlight = true;
       try {
@@ -584,7 +696,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
   // Sync
   // ---------------------------------------------------------------------------
 
-  Future<SyncResultSummary> syncFromServer(String profileId, {bool forceFull = false}) async {
+  Future<SyncResultSummary> syncFromServer(
+    String profileId, {
+    bool forceFull = false,
+  }) async {
     final profile = _ref.read(serverProfilesProvider).where((p) => p.id == profileId).firstOrNull;
     if (profile == null || !profile.isControlPlaneOwner || stateFor(profileId).revoked) {
       return const SyncResultSummary(ok: false, message: '当前不是已激活的所有者连接');
@@ -594,31 +709,55 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
     _syncingProfiles.add(profileId);
     _setState(profileId, stateFor(profileId).copyWith(syncing: true));
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
       if (!forceFull && profile.configRevision > 0) {
         try {
-          final inc = await client.getSync(creds: creds, since: profile.configRevision);
+          final inc = await client.getSync(
+            creds: creds,
+            since: profile.configRevision,
+          );
           return await _applyIncrementalSync(profile, inc);
         } on ControlApiException catch (e) {
           if (e.isDeviceRevoked) {
             await handleLocalDeviceRevoked(profileId);
-            return SyncResultSummary(ok: false, message: '本设备已被服务器所有者撤销访问权限', revoked: true);
+            return SyncResultSummary(
+              ok: false,
+              message: '本设备已被服务器所有者撤销访问权限',
+              revoked: true,
+            );
           }
           if (!e.resetRequired) {
-            _logger.warning('incremental sync failed, falling back to full: ${e.code}');
+            _logger.warning(
+              'incremental sync failed, falling back to full: ${e.code}',
+            );
           }
         }
       }
       final full = await client.getSync(creds: creds, since: 0);
-      return await _applyFullSync(profile, client, creds: creds, prefetched: full);
+      return await _applyFullSync(
+        profile,
+        client,
+        creds: creds,
+        prefetched: full,
+      );
     } on ControlApiException catch (e) {
       if (e.isDeviceRevoked || (e.statusCode == 401 && profile.configRevision >= 0)) {
         // 401 may also mean clock skew; only mark revoked if code says so or verified via devices list failing with device_revoked.
         if (e.isDeviceRevoked) {
           await handleLocalDeviceRevoked(profileId);
-          return SyncResultSummary(ok: false, message: '本设备已被撤销，无法再同步服务器配置', revoked: true);
+          return SyncResultSummary(
+            ok: false,
+            message: '本设备已被撤销，无法再同步服务器配置',
+            revoked: true,
+          );
         }
       }
       return SyncResultSummary(ok: false, message: _humanizeControlError(e));
@@ -639,7 +778,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
   }) async {
     final snap = prefetched ?? await client.getSync(creds: creds, since: 0);
     if (profile.serverId != null && snap.serverId.isNotEmpty && snap.serverId != profile.serverId) {
-      return const SyncResultSummary(ok: false, message: '目标地址背后的 serverId 发生变化，为保护安全已停止覆盖本机配置');
+      return const SyncResultSummary(
+        ok: false,
+        message: '目标地址背后的 serverId 发生变化，为保护安全已停止覆盖本机配置',
+      );
     }
 
     // Entry URL update from server registry (`server.entry` / authoritative snapshot).
@@ -658,7 +800,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
       tombstoneChannelIds: snap.tombstoneChannelIds,
       previouslyDeletedIds: deletedIds,
     );
-    await _persistence.setControlDeletedChannelIds(profile.id, merge.deletedChannelIds);
+    await _persistence.setControlDeletedChannelIds(
+      profile.id,
+      merge.deletedChannelIds,
+    );
 
     final updatedProfile = profile.copyWith(
       serverUrl: newWs,
@@ -670,11 +815,24 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     await _persistence.setChannels(merge.channels);
     await _ref.notifier(serverProfilesProvider).updateProfile(updatedProfile);
     await _ref.notifier(channelsProvider).applyExternalList(merge.channels);
-    _setState(profile.id, stateFor(profile.id).copyWith(lastSyncedAt: DateTime.now(), clearMessage: true));
-    return SyncResultSummary(ok: true, revision: snap.revision, channelCount: snap.channels.length, profile: updatedProfile);
+    _setState(
+      profile.id,
+      stateFor(
+        profile.id,
+      ).copyWith(lastSyncedAt: DateTime.now(), clearMessage: true),
+    );
+    return SyncResultSummary(
+      ok: true,
+      revision: snap.revision,
+      channelCount: snap.channels.length,
+      profile: updatedProfile,
+    );
   }
 
-  Future<SyncResultSummary> _applyIncrementalSync(ServerProfile profile, SyncResponse inc) async {
+  Future<SyncResultSummary> _applyIncrementalSync(
+    ServerProfile profile,
+    SyncResponse inc,
+  ) async {
     var currentEntry = profile.entryUrl;
     var currentWs = profile.serverUrl;
     for (final ev in inc.events) {
@@ -695,7 +853,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
       events: inc.events,
       previouslyDeletedIds: deletedIds,
     );
-    await _persistence.setControlDeletedChannelIds(profile.id, merge.deletedChannelIds);
+    await _persistence.setControlDeletedChannelIds(
+      profile.id,
+      merge.deletedChannelIds,
+    );
     final updatedProfile = profile.copyWith(
       entryUrl: currentEntry,
       serverUrl: currentWs,
@@ -705,8 +866,18 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     await _persistence.setChannels(merge.channels);
     await _ref.notifier(serverProfilesProvider).updateProfile(updatedProfile);
     await _ref.notifier(channelsProvider).applyExternalList(merge.channels);
-    _setState(profile.id, stateFor(profile.id).copyWith(lastSyncedAt: DateTime.now(), clearMessage: true));
-    return SyncResultSummary(ok: true, revision: inc.revision, channelCount: updatedProfile.remoteChannelSummaries.length, profile: updatedProfile);
+    _setState(
+      profile.id,
+      stateFor(
+        profile.id,
+      ).copyWith(lastSyncedAt: DateTime.now(), clearMessage: true),
+    );
+    return SyncResultSummary(
+      ok: true,
+      revision: inc.revision,
+      channelCount: updatedProfile.remoteChannelSummaries.length,
+      profile: updatedProfile,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -745,10 +916,16 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
             (msg) => _onPushMessage(profile.id, msg),
             onError: (Object e) {
               _logger.fine('control push error on ${profile.id}: $e');
-              _setState(profile.id, stateFor(profile.id).copyWith(pushConnected: false));
+              _setState(
+                profile.id,
+                stateFor(profile.id).copyWith(pushConnected: false),
+              );
             },
             onDone: () {
-              _setState(profile.id, stateFor(profile.id).copyWith(pushConnected: false));
+              _setState(
+                profile.id,
+                stateFor(profile.id).copyWith(pushConnected: false),
+              );
               _pushSubs.remove(profile.id);
               // Reconnect with delay if still active owner and not revoked.
               if (!stateFor(profile.id).revoked && _pushTokens.containsKey(profile.id)) {
@@ -787,7 +964,11 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
         if (profile != null && revision > profile.configRevision) {
           unawaited(syncFromServer(profileId));
         }
-      case rust_webrtc.WsServerMessage_DeviceRequest(:final requestId, :final code, :final expiresAt):
+      case rust_webrtc.WsServerMessage_DeviceRequest(
+        :final requestId,
+        :final code,
+        :final expiresAt,
+      ):
         unawaited(refreshDevicesAndPending(profileId));
         final key = '$profileId:$requestId:$code';
         if (!_seenDeviceRequestKeys.containsKey(key)) {
@@ -808,7 +989,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
   }
 
-  Future<void> _maybeTriggerGlobalPrompt(String profileId, String requestId) async {
+  Future<void> _maybeTriggerGlobalPrompt(
+    String profileId,
+    String requestId,
+  ) async {
     await refreshDevicesAndPending(profileId);
     final list = stateFor(profileId).pendingRequests;
     final match = list.where((r) => r['requestId'] == requestId).firstOrNull;
@@ -871,12 +1055,23 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
   Future<void> refreshDevicesAndPending(String profileId) async {
     final profile = _ref.read(serverProfilesProvider).where((p) => p.id == profileId).firstOrNull;
     if (profile == null || !profile.isControlPlaneOwner) return;
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
       final devices = await client.listDevices(creds);
       final pending = await client.listPending(creds);
-      _setState(profileId, stateFor(profileId).copyWith(devices: devices, pendingRequests: pending));
+      _setState(
+        profileId,
+        stateFor(
+          profileId,
+        ).copyWith(devices: devices, pendingRequests: pending),
+      );
     } on ControlApiException catch (e) {
       if (e.isDeviceRevoked) {
         await handleLocalDeviceRevoked(profileId);
@@ -888,12 +1083,22 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
   }
 
-  Future<String?> approvePendingRequest(String profileId, {required Map<String, dynamic> request, required String code}) async {
+  Future<String?> approvePendingRequest(
+    String profileId, {
+    required Map<String, dynamic> request,
+    required String code,
+  }) async {
     final profile = _ref.read(serverProfilesProvider).where((p) => p.id == profileId).firstOrNull;
     if (profile == null || !profile.isControlPlaneOwner || profile.serverId == null) return '当前不是所有者设备';
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
       await client.approveDevice(
         approver: creds,
         serverId: profile.serverId!,
@@ -913,12 +1118,21 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
   }
 
-  Future<String?> rejectPendingRequest(String profileId, String requestId) async {
+  Future<String?> rejectPendingRequest(
+    String profileId,
+    String requestId,
+  ) async {
     final profile = _ref.read(serverProfilesProvider).where((p) => p.id == profileId).firstOrNull;
     if (profile == null || !profile.isControlPlaneOwner) return '当前不是所有者设备';
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
       await client.rejectDevice(approver: creds, requestId: requestId);
       await refreshDevicesAndPending(profileId);
       return null;
@@ -932,9 +1146,15 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
   Future<String?> revokeDevice(String profileId, String deviceId) async {
     final profile = _ref.read(serverProfilesProvider).where((p) => p.id == profileId).firstOrNull;
     if (profile == null || !profile.isControlPlaneOwner) return '当前不是所有者设备';
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
       await client.revokeDevice(creds: creds, deviceId: deviceId);
       await refreshDevicesAndPending(profileId);
       return null;
@@ -956,14 +1176,28 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     String? password,
   }) async {
     final profile = _requireOwnerProfile(profileId);
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
-      final res = await client.createChannel(creds: creds, name: name, channelId: channelId, password: password);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
+      final res = await client.createChannel(
+        creds: creds,
+        name: name,
+        channelId: channelId,
+        password: password,
+      );
       await syncFromServer(profileId, forceFull: true);
       return ChannelOperationResult.success(res.channel, '已在服务器上创建频道');
     } on ControlApiException catch (e) {
-      return ChannelOperationResult.failure(_humanizeControlError(e), conflict: e.statusCode == 409);
+      return ChannelOperationResult.failure(
+        _humanizeControlError(e),
+        conflict: e.statusCode == 409,
+      );
     } catch (e) {
       return ChannelOperationResult.failure('创建频道失败：$e');
     } finally {
@@ -971,14 +1205,27 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
   }
 
-  Future<ChannelOperationResult> renameServerChannel(String profileId, ChannelConfig local, String newName) async {
+  Future<ChannelOperationResult> renameServerChannel(
+    String profileId,
+    ChannelConfig local,
+    String newName,
+  ) async {
     final trimmed = newName.trim();
     if (trimmed.isEmpty) return ChannelOperationResult.failure('频道名称不能为空');
     return _updateChannelCas(profileId, local, name: trimmed);
   }
 
-  Future<ChannelOperationResult> rotateOrSetServerChannelPassword(String profileId, ChannelConfig local, {String? newPassword}) async {
-    return _updateChannelCas(profileId, local, password: newPassword, rotate: newPassword == null);
+  Future<ChannelOperationResult> rotateOrSetServerChannelPassword(
+    String profileId,
+    ChannelConfig local, {
+    String? newPassword,
+  }) async {
+    return _updateChannelCas(
+      profileId,
+      local,
+      password: newPassword,
+      rotate: newPassword == null,
+    );
   }
 
   Future<ChannelOperationResult> _updateChannelCas(
@@ -991,7 +1238,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     final profile = _requireOwnerProfile(profileId);
     final client = _openClient(_resolvedEntry(profile));
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
       final res = await client.updateChannel(
         creds: creds,
         channelId: local.channelId,
@@ -1001,12 +1251,18 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
         rotate: rotate,
       );
       await syncFromServer(profileId, forceFull: true);
-      return ChannelOperationResult.success(res.channel, rotate || password != null ? '频道密码已轮换，其他在线所有者设备会自动收到新密码' : '频道已更新');
+      return ChannelOperationResult.success(
+        res.channel,
+        rotate || password != null ? '频道密码已轮换，其他在线所有者设备会自动收到新密码' : '频道已更新',
+      );
     } on ControlApiException catch (e) {
       if (e.statusCode == 409) {
         // Pull latest so UI can show the newest name/password instead of blindly overwriting.
         try {
-          final creds2 = await _identity.credentialsFor(profileId, profile.deviceId!);
+          final creds2 = await _identity.credentialsFor(
+            profileId,
+            profile.deviceId!,
+          );
           final freshSync = await client.getSync(creds: creds2, since: 0);
           final remote = freshSync.channels.where((c) => c.channelId == local.channelId).firstOrNull;
           await syncFromServer(profileId, forceFull: true);
@@ -1020,7 +1276,10 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
           // Fall through to generic error below.
         }
       }
-      return ChannelOperationResult.failure(_humanizeControlError(e), conflict: e.statusCode == 409);
+      return ChannelOperationResult.failure(
+        _humanizeControlError(e),
+        conflict: e.statusCode == 409,
+      );
     } catch (e) {
       return ChannelOperationResult.failure('修改频道失败：$e');
     } finally {
@@ -1031,25 +1290,49 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
   /// Two distinct semantics required by M3:
   /// - [removeLocalOnly] = 本机移除: removes from this device only; other devices and server keep the channel.
   /// - global delete (`globalDeleteServerChannel`): deletes on server, creates tombstone and revokes tickets.
-  Future<void> removeChannelLocalOnly(String profileId, ChannelConfig local) async {
+  Future<void> removeChannelLocalOnly(
+    String profileId,
+    ChannelConfig local,
+  ) async {
     await _ref.redux(channelsProvider).dispatchAsync(RemoveChannelAction(local.id));
     final deleted = _persistence.getControlDeletedChannelIds(profileId)..add(local.channelId);
     await _persistence.setControlDeletedChannelIds(profileId, deleted);
   }
 
-  Future<ChannelOperationResult> globalDeleteServerChannel(String profileId, ChannelConfig local, {required String confirmName}) async {
+  Future<ChannelOperationResult> globalDeleteServerChannel(
+    String profileId,
+    ChannelConfig local, {
+    required String confirmName,
+  }) async {
     final profile = _requireOwnerProfile(profileId);
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
-      await client.deleteChannel(creds: creds, channelId: local.channelId, ifMatch: local.revision, confirmName: confirmName);
-      await _persistence.setControlDeletedChannelIds(profileId, {..._persistence.getControlDeletedChannelIds(profileId), local.channelId});
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
+      await client.deleteChannel(
+        creds: creds,
+        channelId: local.channelId,
+        ifMatch: local.revision,
+        confirmName: confirmName,
+      );
+      await _persistence.setControlDeletedChannelIds(profileId, {
+        ..._persistence.getControlDeletedChannelIds(profileId),
+        local.channelId,
+      });
       await syncFromServer(profileId, forceFull: true);
       return ChannelOperationResult(ok: true, message: '已从服务器全局删除该频道并吊销邀请票据');
     } on ControlApiException catch (e) {
       if (e.statusCode == 409) {
         await syncFromServer(profileId, forceFull: true);
-        return ChannelOperationResult.failure('频道已被他人更新或删除，已同步最新列表，请重试', conflict: true);
+        return ChannelOperationResult.failure(
+          '频道已被他人更新或删除，已同步最新列表，请重试',
+          conflict: true,
+        );
       }
       return ChannelOperationResult.failure(_humanizeControlError(e));
     } finally {
@@ -1057,12 +1340,23 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
   }
 
-  Future<({bool ok, String? message})> revokeChannelInvite(String profileId, String channelId, int inviteId) async {
+  Future<({bool ok, String? message})> revokeChannelInvite(
+    String profileId,
+    String channelId,
+    int inviteId,
+  ) async {
     final profile = _requireOwnerProfile(profileId);
     final client = _openClient(_resolvedEntry(profile));
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
-      await client.revokeInvite(creds: creds, channelId: channelId, inviteId: inviteId);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
+      await client.revokeInvite(
+        creds: creds,
+        channelId: channelId,
+        inviteId: inviteId,
+      );
       await syncFromServer(profileId, forceFull: true);
       return (ok: true, message: null);
     } on ControlApiException catch (e) {
@@ -1074,12 +1368,26 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
     }
   }
 
-  Future<({String? ticket, String? message})> createChannelInvite(String profileId, String channelId, {int? expiresInSecs}) async {
+  Future<({String? ticket, String? message})> createChannelInvite(
+    String profileId,
+    String channelId, {
+    int? expiresInSecs,
+  }) async {
     final profile = _requireOwnerProfile(profileId);
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
-      final res = await client.createInvite(creds: creds, channelId: channelId, expiresInSecs: expiresInSecs);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
+      final res = await client.createInvite(
+        creds: creds,
+        channelId: channelId,
+        expiresInSecs: expiresInSecs,
+      );
       return (ticket: res.ticket, message: null);
     } on ControlApiException catch (e) {
       return (ticket: null, message: _humanizeControlError(e));
@@ -1092,18 +1400,32 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
 
   /// M3 migration: uploads legacy local channels for this server into the server registry.
   /// Never silently overwrites differing passwords on same channelId — skips and reports conflict.
-  Future<MigrationResult> migrateLocalChannelsToServer(String profileId, List<ChannelConfig> selected) async {
+  Future<MigrationResult> migrateLocalChannelsToServer(
+    String profileId,
+    List<ChannelConfig> selected,
+  ) async {
     final profile = _requireOwnerProfile(profileId);
-    final client = _clientFactory(profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl), _identity.signer);
+    final client = _clientFactory(
+      profile.entryUrl ?? ServerProfile.entryUrlFromWs(profile.serverUrl),
+      _identity.signer,
+    );
     var migrated = 0;
     final conflicts = <String>[];
     final errors = <String>[];
     try {
-      final creds = await _identity.credentialsFor(profileId, profile.deviceId!);
+      final creds = await _identity.credentialsFor(
+        profileId,
+        profile.deviceId!,
+      );
       for (final ch in selected) {
         if (ch.transport == 'mqtt' || ch.serverToken.startsWith('tkt_')) continue;
         try {
-          await client.createChannel(creds: creds, name: ch.name, channelId: ch.channelId, password: ch.password);
+          await client.createChannel(
+            creds: creds,
+            name: ch.name,
+            channelId: ch.channelId,
+            password: ch.password,
+          );
           // Mark migrated local channel as serverManaged; full sync reconciles ids.
           migrated++;
         } on ControlApiException catch (e) {
@@ -1117,7 +1439,11 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
         }
       }
       await syncFromServer(profileId, forceFull: true);
-      return MigrationResult(migratedCount: migrated, conflictNames: conflicts, errorMessages: errors);
+      return MigrationResult(
+        migratedCount: migrated,
+        conflictNames: conflicts,
+        errorMessages: errors,
+      );
     } finally {
       client.close();
     }
@@ -1237,12 +1563,18 @@ class MigrationResult {
   final List<String> conflictNames;
   final List<String> errorMessages;
 
-  const MigrationResult({required this.migratedCount, required this.conflictNames, required this.errorMessages});
+  const MigrationResult({
+    required this.migratedCount,
+    required this.conflictNames,
+    required this.errorMessages,
+  });
 
   bool get hasIssues => conflictNames.isNotEmpty || errorMessages.isNotEmpty;
 }
 
-final controlPlaneProvider = NotifierProvider<ControlPlaneService, Map<String, ServerControlState>>((ref) {
+final controlPlaneProvider = NotifierProvider<ControlPlaneService, Map<String, ServerControlState>>((
+  ref,
+) {
   return ControlPlaneService(
     ref,
     ref.read(persistenceProvider),
