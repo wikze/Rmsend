@@ -371,4 +371,197 @@ void main() {
       expect(res.channels.single.serverManaged, isTrue);
     });
   });
+
+  group('imported serverManaged channel takeover', () {
+    test('full snapshot adopts an imported serverManaged channel by channelId and keeps its local id', () {
+      final imported = legacyChannel(
+        id: 'imported-1',
+        channelId: 'room-imp',
+        serverProfileId: null,
+        serverManaged: true,
+        chServerToken: 'link-token',
+        name: 'Imported old name',
+        password: 'import-pw',
+      );
+      const remote = RemoteChannel(
+        channelId: 'room-imp',
+        name: 'Server Name',
+        password: 'server-pw',
+        revision: 9,
+        keyVersion: 2,
+      );
+      final res = mergeFullSnapshot(
+        profileId: profileId,
+        serverUrl: serverUrl,
+        serverToken: serverToken,
+        localChannels: [imported],
+        remoteChannels: const [remote],
+        tombstoneChannelIds: const [],
+      );
+      expect(res.channels, hasLength(1));
+      final merged = res.channels.single;
+      expect(merged.id, 'imported-1');
+      expect(merged.serverManaged, isTrue);
+      expect(merged.serverProfileId, profileId);
+      expect(merged.name, 'Server Name');
+      expect(merged.password, 'server-pw');
+      expect(merged.serverToken, serverToken);
+      expect(merged.revision, 9);
+      expect(merged.keyVersion, 2);
+    });
+
+    test('unmatched imported serverManaged channels are preserved (not dropped and not duplicated)', () {
+      final imported = legacyChannel(
+        id: 'imported-1',
+        channelId: 'room-imp',
+        serverProfileId: null,
+        serverManaged: true,
+      );
+      final unmatched = legacyChannel(
+        id: 'imported-other',
+        channelId: 'room-other',
+        serverProfileId: null,
+        serverManaged: true,
+      );
+      const remote = RemoteChannel(channelId: 'room-imp', name: 'Server Name', password: 'p');
+      final res = mergeFullSnapshot(
+        profileId: profileId,
+        serverUrl: serverUrl,
+        serverToken: serverToken,
+        localChannels: [imported, unmatched],
+        remoteChannels: const [remote],
+        tombstoneChannelIds: const [],
+      );
+      expect(res.channels, hasLength(2));
+      expect(res.channels.map((c) => c.id).toSet(), {'imported-1', 'imported-other'});
+      final keptOther = res.channels.singleWhere((c) => c.id == 'imported-other');
+      expect(keptOther.serverManaged, isTrue);
+      expect(keptOther.serverProfileId, isNull);
+    });
+
+    test('does not adopt an imported serverManaged channel from another server', () {
+      final otherServer = legacyChannel(
+        id: 'other-server-import',
+        channelId: 'room-imp',
+        serverProfileId: null,
+        serverManaged: true,
+        chServerUrl: 'wss://other.example.com/rmsend/v1/ws',
+      );
+      const remote = RemoteChannel(channelId: 'room-imp', name: 'Server Name', password: 'p');
+      final res = mergeFullSnapshot(
+        profileId: profileId,
+        serverUrl: serverUrl,
+        serverToken: serverToken,
+        localChannels: [otherServer],
+        remoteChannels: const [remote],
+        tombstoneChannelIds: const [],
+      );
+      expect(res.channels, hasLength(2));
+      final untouched = res.channels.singleWhere((c) => c.id == 'other-server-import');
+      expect(untouched.serverProfileId, isNull);
+      expect(untouched.channelId, 'room-imp');
+      final created = res.channels.singleWhere((c) => c.id == 'srv_${profileId}_room-imp');
+      expect(created.serverManaged, isTrue);
+    });
+
+    test('does not adopt an imported serverManaged channel with a different channelId', () {
+      final otherChannel = legacyChannel(
+        id: 'other-channel-import',
+        channelId: 'room-other',
+        serverProfileId: null,
+        serverManaged: true,
+      );
+      const remote = RemoteChannel(channelId: 'room-imp', name: 'Server Name', password: 'p');
+      final res = mergeFullSnapshot(
+        profileId: profileId,
+        serverUrl: serverUrl,
+        serverToken: serverToken,
+        localChannels: [otherChannel],
+        remoteChannels: const [remote],
+        tombstoneChannelIds: const [],
+      );
+      expect(res.channels, hasLength(2));
+      final untouched = res.channels.singleWhere((c) => c.id == 'other-channel-import');
+      expect(untouched.serverProfileId, isNull);
+      expect(res.channels.any((c) => c.id == 'srv_${profileId}_room-imp'), isTrue);
+    });
+
+    test('an already-attached imported channel (serverProfileId written by attach) is not duplicated', () {
+      final attached = legacyChannel(
+        id: 'imported-1',
+        channelId: 'room-imp',
+        serverProfileId: profileId,
+        serverManaged: true,
+      );
+      const remote = RemoteChannel(channelId: 'room-imp', name: 'Server Name', password: 'p');
+      final res = mergeFullSnapshot(
+        profileId: profileId,
+        serverUrl: serverUrl,
+        serverToken: serverToken,
+        localChannels: [attached],
+        remoteChannels: const [remote],
+        tombstoneChannelIds: const [],
+      );
+      expect(res.channels, hasLength(1));
+      expect(res.channels.single.id, 'imported-1');
+    });
+
+    test('incremental channel.updated adopts an imported serverManaged channel in place', () {
+      final imported = legacyChannel(
+        id: 'imported-inc',
+        channelId: 'room-imp',
+        serverProfileId: null,
+        serverManaged: true,
+        password: 'import-pw',
+      );
+      final res = mergeIncrementalEvents(
+        profileId: profileId,
+        serverUrl: serverUrl,
+        serverToken: serverToken,
+        localChannels: [imported],
+        events: const [
+          SyncEvent(
+            seq: 40,
+            revision: 40,
+            op: 'channel.updated',
+            channelId: 'room-imp',
+            payload: {'name': 'Renamed', 'password': 'new-pw'},
+          ),
+        ],
+      );
+      expect(res.channels, hasLength(1));
+      expect(res.channels.single.id, 'imported-inc');
+      expect(res.channels.single.serverProfileId, profileId);
+      expect(res.channels.single.name, 'Renamed');
+      expect(res.channels.single.password, 'new-pw');
+    });
+
+    test('incremental channel.updated does not adopt an imported managed channel from another server', () {
+      final otherServer = legacyChannel(
+        id: 'other-server-import',
+        channelId: 'room-imp',
+        serverProfileId: null,
+        serverManaged: true,
+        chServerUrl: 'wss://other.example.com/rmsend/v1/ws',
+      );
+      final res = mergeIncrementalEvents(
+        profileId: profileId,
+        serverUrl: serverUrl,
+        serverToken: serverToken,
+        localChannels: [otherServer],
+        events: const [
+          SyncEvent(
+            seq: 41,
+            revision: 41,
+            op: 'channel.updated',
+            channelId: 'room-imp',
+            payload: {'name': 'Remote Name', 'password': 'p'},
+          ),
+        ],
+      );
+      expect(res.channels, hasLength(2));
+      expect(res.channels.where((c) => c.id == 'other-server-import').single.serverProfileId, isNull);
+      expect(res.channels.any((c) => c.id == 'srv_${profileId}_room-imp'), isTrue);
+    });
+  });
 }

@@ -14,7 +14,9 @@ import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/server_profiles_page.dart';
 import 'package:localsend_app/pages/server_setup_guide_page.dart';
 import 'package:localsend_app/provider/channels_provider.dart';
+import 'package:localsend_app/provider/control_plane/control_plane_client.dart';
 import 'package:localsend_app/provider/control_plane/control_plane_service.dart';
+import 'package:localsend_app/provider/control_plane/external_channel_link.dart';
 import 'package:localsend_app/provider/network/webrtc/channel_messages_provider.dart';
 import 'package:localsend_app/provider/network/webrtc/signaling_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
@@ -22,6 +24,7 @@ import 'package:localsend_app/provider/server_profiles_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/custom_icon_button.dart';
+import 'package:localsend_app/widget/external_channel_link_panel.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:localsend_isolates/rust/api/crypto.dart' as crypto;
@@ -45,10 +48,18 @@ class _ChannelDialogResult {
   final ServerProfile? newProfile;
   final bool shareAfter;
 
+  /// Set when the dialog already attached the channel to a server profile
+  /// (owner application / legacy save). The parent must not dispatch another
+  /// channel update in that case because the attachment has already persisted.
+  final ServerProfile? attachedProfile;
+  final String? message;
+
   const _ChannelDialogResult({
     required this.channel,
     this.newProfile,
     this.shareAfter = false,
+    this.attachedProfile,
+    this.message,
   });
 }
 
@@ -176,34 +187,21 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
           final imported = await showServerConfigImportDialog(dialogContext, ref);
           return imported;
         },
-        onRestoreExternalServer: existing == null
-            ? null
-            : (securityPassword) async {
-                final probe = await webrtc.probeSignalingServer(
-                  uri: existing.serverUrl,
-                  serverToken: securityPassword.trim().isEmpty ? null : securityPassword.trim(),
-                );
-                if (!probe.ok) {
-                  return (null, probe.message);
-                }
-                final uri = Uri.tryParse(existing.serverUrl.trim());
-                final profile = ServerProfile(
-                  id: _uuid.v4(),
-                  name: (uri != null && uri.host.isNotEmpty) ? uri.host : existing.name,
-                  serverUrl: existing.serverUrl.trim(),
-                  serverToken: securityPassword.trim(),
-                  stunServers: existing.stunServers,
-                  turnUrl: existing.turnUrl.trim(),
-                  turnUsername: existing.turnUsername.trim(),
-                  turnCredential: existing.turnCredential,
-                  createdAtMs: DateTime.now().millisecondsSinceEpoch,
-                );
-                await ref.notifier(serverProfilesProvider).addProfile(profile);
-                return (profile, null);
-              },
       ),
     );
     if (result == null || !mounted) return;
+
+    if (result.attachedProfile != null) {
+      final profile = result.attachedProfile!;
+      final message = result.message;
+      if (message != null && message.isNotEmpty) {
+        context.showSnackBar(message);
+      }
+      if (profile.isControlPlaneManaged) {
+        await openServerControlDetail(context, profile);
+      }
+      return;
+    }
 
     if (result.newProfile != null) {
       await ref.notifier(serverProfilesProvider).addProfile(result.newProfile!);
@@ -248,6 +246,7 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
       if (mounted) {
         context.showSnackBar('已$sourceLabel导入频道：${parsed.name}');
       }
+      unawaited(_autoLinkOwnerAfterImport(parsed));
       return;
     }
 
@@ -284,19 +283,44 @@ class ChannelsTabState extends State<ChannelsTab> with Refena {
     }
 
     if (choice == _DuplicateImportChoice.overwrite) {
-      await ref
-          .redux(channelsProvider)
-          .dispatchAsync(
-            UpdateChannelAction(parsed.copyWith(id: existing.id, enabled: existing.enabled)),
-          );
+      final updated = parsed.copyWith(id: existing.id, enabled: existing.enabled);
+      await ref.redux(channelsProvider).dispatchAsync(UpdateChannelAction(updated));
       if (mounted) {
         context.showSnackBar('已更新频道：${parsed.name}');
       }
+      unawaited(_autoLinkOwnerAfterImport(updated));
     } else {
       await ref.redux(channelsProvider).dispatchAsync(AddChannelAction(parsed));
       if (mounted) {
         context.showSnackBar('已新增频道：${parsed.name}');
       }
+      unawaited(_autoLinkOwnerAfterImport(parsed));
+    }
+  }
+
+  /// Non-blocking resolution after importing a channel link: only `linkedOwner`
+  /// is acted upon automatically (attach + full sync). Every other state stays
+  /// silent until the user opens the channel's edit dialog.
+  Future<void> _autoLinkOwnerAfterImport(ChannelConfig channel) async {
+    if (channel.transport == 'mqtt') return;
+    try {
+      final profiles = ref.read(serverProfilesProvider);
+      final link = await resolveExternalChannelLinkCached(
+        channel: channel,
+        profiles: profiles,
+        probeCapability: (entryUrl) => ControlPlaneClient.probe(entryUrl: entryUrl),
+        probeSignaling: (uri, token) => webrtc.probeSignalingServer(uri: uri, serverToken: token),
+      );
+      if (!mounted) return;
+      final owner = link.profile;
+      if (link.kind != ExternalChannelLinkKind.linkedOwner || owner == null) return;
+      final result = await ref.notifier(controlPlaneProvider).attachExternalChannel(channel.id, owner);
+      if (!mounted) return;
+      if (result.ok) {
+        context.showSnackBar('已关联服务器：${owner.name}');
+      }
+    } catch (_) {
+      // Classification is best-effort and must never break the import itself.
     }
   }
 
@@ -966,7 +990,6 @@ class _ChannelEditDialog extends StatefulWidget {
   final String? lastUsedProfileId;
   final bool hasPersonalChannel;
   final Future<ServerProfile?> Function()? onImportServer;
-  final Future<(ServerProfile?, String?)> Function(String securityPassword)? onRestoreExternalServer;
 
   const _ChannelEditDialog({
     this.existing,
@@ -974,14 +997,13 @@ class _ChannelEditDialog extends StatefulWidget {
     required this.lastUsedProfileId,
     required this.hasPersonalChannel,
     this.onImportServer,
-    this.onRestoreExternalServer,
   });
 
   @override
   State<_ChannelEditDialog> createState() => _ChannelEditDialogState();
 }
 
-class _ChannelEditDialogState extends State<_ChannelEditDialog> {
+class _ChannelEditDialogState extends State<_ChannelEditDialog> with Refena {
   late List<ServerProfile> _profiles;
   late String _selectedProfileId;
   late final TextEditingController _nameController;
@@ -1000,13 +1022,19 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
   bool _probing = false;
   webrtc.RsSignalingProbeResult? _probeResult;
   String? _validationError;
-  ServerProfile? _restoredProfile;
+
+  ExternalChannelLink? _externalLink;
+  bool _externalLoading = false;
+  bool _externalBusy = false;
+  String? _externalError;
+  String? _attachedProfileId;
+  PendingApprovalInfo? _localPendingInfo;
 
   bool get _isMqtt => _transport == 'mqtt';
 
-  bool get _isEditingExternal => widget.existing != null && !_isMqtt && widget.existing!.serverProfileId == null && _restoredProfile == null;
-
-  bool get _isGuestTicket => !_isMqtt && (widget.existing?.serverToken ?? '').startsWith('tkt_') && _restoredProfile == null;
+  /// An imported channel without a linked server profile runs through the
+  /// external channel link state machine instead of the legacy token prompt.
+  bool get _isExternalFlow => widget.existing != null && !_isMqtt && widget.existing!.serverProfileId == null;
 
   ServerProfile? get _selectedProfile =>
       (_isMqtt || _selectedProfileId == _newServerSentinel) ? null : _profiles.firstWhereOrNull((p) => p.id == _selectedProfileId);
@@ -1042,6 +1070,11 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
     _turnUrlController = TextEditingController(text: e?.turnUrl ?? activeProfile?.turnUrl ?? '');
     _turnUserController = TextEditingController(text: e?.turnUsername ?? activeProfile?.turnUsername ?? '');
     _turnCredController = TextEditingController(text: e?.turnCredential ?? activeProfile?.turnCredential ?? '');
+
+    if (_isExternalFlow) {
+      _externalLoading = true;
+      unawaited(_resolveExternal(markLoading: false));
+    }
   }
 
   @override
@@ -1090,72 +1123,230 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
     });
   }
 
-  Future<void> _restoreExternal() async {
-    final callback = widget.onRestoreExternalServer;
-    if (callback == null) return;
-    final pwController = TextEditingController();
-    String? errText;
-    final restored = await showDialog<ServerProfile>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) {
-          var checking = false;
-          return AlertDialog(
-            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-            title: const Text('输入服务器安全密码复原'),
-            content: SizedBox(
-              width: 360,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('此频道是外部导入的。输入该服务器正确的 SERVER_ACCESS_TOKEN 并验证通过后，才会保存到「我的服务器」供后续复用。', style: TextStyle(fontSize: 13)),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: pwController,
-                    obscureText: true,
-                    autofocus: true,
-                    decoration: rmsendFieldDecoration(dialogContext, '服务器安全密码 / 访问令牌'),
-                  ),
-                  if (errText != null) ...[
-                    const SizedBox(height: 8),
-                    Text(errText!, style: TextStyle(fontSize: 12, color: Theme.of(dialogContext).colorScheme.error)),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('取消')),
-              FilledButton(
-                onPressed: () async {
-                  if (checking) return;
-                  checking = true;
-                  final (profile, error) = await callback(pwController.text);
-                  checking = false;
-                  if (!dialogContext.mounted) return;
-                  if (profile != null) {
-                    Navigator.of(dialogContext).pop(profile);
-                  } else {
-                    setDialogState(() => errText = error ?? '验证失败，无法复原');
-                  }
-                },
-                child: const Text('验证并复原'),
-              ),
-            ],
-          );
-        },
+  Future<void> _resolveExternal({bool force = false, bool markLoading = true}) async {
+    if (!_isExternalFlow) return;
+    if (markLoading) {
+      setState(() {
+        _externalLoading = true;
+        _externalError = null;
+      });
+    }
+    final channel = widget.existing!;
+    final profiles = ref.read(serverProfilesProvider);
+    ExternalChannelLink link;
+    try {
+      link = await resolveExternalChannelLinkCached(
+        channel: channel,
+        profiles: profiles,
+        probeCapability: (entryUrl) => ControlPlaneClient.probe(entryUrl: entryUrl),
+        probeSignaling: (uri, token) => webrtc.probeSignalingServer(uri: uri, serverToken: token),
+        forceRefresh: force,
+      );
+    } catch (e) {
+      link = ExternalChannelLink(kind: ExternalChannelLinkKind.probeFailed, message: '探测失败：$e');
+    }
+    if (!mounted) return;
+    setState(() {
+      _externalLoading = false;
+      _externalLink = link;
+    });
+    if (link.kind == ExternalChannelLinkKind.linkedOwner && link.profile != null) {
+      await _attachOwnerProfile(link.profile!);
+    } else if (link.kind == ExternalChannelLinkKind.pendingApproval && link.profile != null) {
+      await _attachPendingProfile(link.profile!);
+    }
+  }
+
+  Future<void> _attachOwnerProfile(ServerProfile profile) async {
+    if (!mounted) return;
+    setState(() {
+      _externalBusy = true;
+      _externalError = null;
+    });
+    SyncResultSummary result;
+    try {
+      result = await ref.notifier(controlPlaneProvider).attachExternalChannel(widget.existing!.id, profile);
+    } catch (e) {
+      result = SyncResultSummary(ok: false, message: '关联服务器失败：$e');
+    }
+    if (!mounted) return;
+    setState(() {
+      _externalBusy = false;
+      _attachedProfileId = profile.id;
+      if (!result.ok) {
+        _externalError = result.message ?? '同步失败，请重试';
+      }
+    });
+    if (!result.ok) return;
+    externalChannelLinkCache.clear();
+    Navigator.of(context).pop(
+      _ChannelDialogResult(
+        channel: widget.existing!,
+        attachedProfile: profile,
+        message: '已关联服务器：${profile.name}',
       ),
     );
-    pwController.dispose();
-    if (restored != null && mounted) {
-      setState(() {
-        _restoredProfile = restored;
-        _profiles.add(restored);
-        _selectedProfileId = restored.id;
-        _applyProfileToFields(restored);
-      });
-      context.showSnackBar('验证通过，已复原到「我的服务器」');
+  }
+
+  Future<void> _attachPendingProfile(ServerProfile profile) async {
+    if (_attachedProfileId == profile.id) return;
+    _attachedProfileId = profile.id;
+    try {
+      await ref.notifier(controlPlaneProvider).attachExternalChannel(widget.existing!.id, profile);
+    } catch (_) {
+      // Best effort: the pending panel below is still shown.
     }
+  }
+
+  ServerProfile? _findPendingProfile(PendingApprovalInfo? info) {
+    final profiles = ref.read(serverProfilesProvider);
+    if (info != null) {
+      final byServer = profiles.where((p) => p.role == 'pending' && p.serverId == info.serverId).firstOrNull;
+      if (byServer != null) return byServer;
+      final byEntry = profiles.where((p) => p.role == 'pending' && p.entryUrl == info.entryUrl).firstOrNull;
+      if (byEntry != null) return byEntry;
+    }
+    final url = widget.existing?.serverUrl ?? '';
+    return profiles
+        .where((p) => p.role == 'pending' && ChannelConfig.normalizeServerUrl(p.serverUrl) == ChannelConfig.normalizeServerUrl(url))
+        .firstOrNull;
+  }
+
+  Future<void> _handleRequestOwner() async {
+    if (_externalBusy) return;
+    final channel = widget.existing!;
+    final entryUrl = ServerProfile.entryUrlFromWs(channel.serverUrl);
+    setState(() {
+      _externalBusy = true;
+      _externalError = null;
+    });
+    final outcome = await AddServerDialog.show(context, initialValue: entryUrl);
+    if (!mounted) return;
+    setState(() => _externalBusy = false);
+    if (outcome == null) return;
+    switch (outcome.kind) {
+      case AddServerOutcomeKind.claimedOwner:
+      case AddServerOutcomeKind.addedActiveOwner:
+        final profile = outcome.profile;
+        if (profile == null) {
+          setState(() => _externalError = outcome.message);
+          return;
+        }
+        await _attachOwnerProfile(profile);
+        break;
+      case AddServerOutcomeKind.pendingApproval:
+        final profile = outcome.profile ?? _findPendingProfile(outcome.pendingApproval);
+        if (profile == null) {
+          setState(() => _externalError = outcome.message.isEmpty ? '申请已提交，但未找到本机的待批准档案' : outcome.message);
+          return;
+        }
+        await _attachPendingProfile(profile);
+        if (!mounted) return;
+        setState(() {
+          _localPendingInfo = outcome.pendingApproval;
+          _externalLink = ExternalChannelLink(
+            kind: ExternalChannelLinkKind.pendingApproval,
+            profile: profile,
+            capability: _externalLink?.capability,
+          );
+        });
+        externalChannelLinkCache.clear();
+        break;
+      default:
+        setState(() => _externalError = outcome.message.isEmpty ? '未能完成所有者申请' : outcome.message);
+        break;
+    }
+  }
+
+  Future<void> _handleSaveLegacy() async {
+    if (_externalBusy) return;
+    setState(() {
+      _externalBusy = true;
+      _externalError = null;
+    });
+    try {
+      await _saveLegacyProfile();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _externalBusy = false;
+          _externalError = '保存失败：$e';
+        });
+      }
+    }
+  }
+
+  Future<String?> _handleSubmitLegacyToken(String token) async {
+    final channel = widget.existing!;
+    final trimmed = token.trim();
+    webrtc.RsSignalingProbeResult probe;
+    try {
+      probe = await webrtc.probeSignalingServer(uri: channel.serverUrl, serverToken: trimmed.isEmpty ? null : trimmed);
+    } catch (e) {
+      return '验证失败：$e';
+    }
+    if (!mounted) return null;
+    if (!probe.ok) {
+      return probe.message.isEmpty ? '服务器访问令牌验证失败' : probe.message;
+    }
+    setState(() {
+      _externalBusy = true;
+      _externalError = null;
+    });
+    try {
+      await _saveLegacyProfile(tokenOverride: trimmed);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _externalBusy = false;
+          _externalError = '保存失败：$e';
+        });
+      }
+      return '保存失败：$e';
+    }
+    return null;
+  }
+
+  /// Creates a legacy [ServerProfile] from the channel's own connection info,
+  /// stores it, and attaches the channel to it. Never sets serverId/deviceId/role.
+  Future<void> _saveLegacyProfile({String? tokenOverride}) async {
+    final channel = widget.existing!;
+    final token = (tokenOverride ?? channel.serverToken).trim();
+    final uri = Uri.tryParse(channel.serverUrl.trim());
+    final name = (uri != null && uri.host.isNotEmpty) ? uri.host : channel.name;
+    final profile = ServerProfile(
+      id: _uuid.v4(),
+      name: name,
+      serverUrl: channel.serverUrl.trim(),
+      serverToken: token,
+      stunServers: channel.stunServers,
+      turnUrl: channel.turnUrl.trim(),
+      turnUsername: channel.turnUsername,
+      turnCredential: channel.turnCredential,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    await ref.notifier(serverProfilesProvider).addProfile(profile);
+    final latest = ref.read(channelsProvider).where((c) => c.id == channel.id).firstOrNull;
+    if (latest != null && latest.serverToken != token) {
+      await ref.redux(channelsProvider).dispatchAsync(UpdateChannelAction(latest.copyWith(serverToken: token)));
+    }
+    final result = await ref.notifier(controlPlaneProvider).attachExternalChannel(channel.id, profile);
+    if (!mounted) return;
+    if (!result.ok) {
+      setState(() {
+        _externalBusy = false;
+        _externalError = result.message ?? '保存失败';
+      });
+      return;
+    }
+    externalChannelLinkCache.clear();
+    Navigator.of(context).pop(
+      _ChannelDialogResult(
+        channel: channel,
+        attachedProfile: profile,
+        message: '已保存为我的服务器：${profile.name}',
+      ),
+    );
   }
 
   void _save({required bool shareAfter}) {
@@ -1187,7 +1378,7 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
         : ((widget.existing == null && selectedProfile != null) ? selectedProfile.serverToken.trim() : _serverTokenController.text.trim());
 
     ServerProfile? newProfile;
-    String? profileId = _isMqtt ? null : (_restoredProfile?.id ?? selectedProfile?.id ?? widget.existing?.serverProfileId);
+    String? profileId = _isMqtt ? null : (_attachedProfileId ?? selectedProfile?.id ?? widget.existing?.serverProfileId);
     if (creatingNewProfile) {
       final uri = Uri.tryParse(serverUrl);
       final fallbackServerName = (uri != null && uri.host.isNotEmpty) ? uri.host : serverUrl;
@@ -1206,6 +1397,8 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
       profileId = newProfile.id;
     }
 
+    final latestExisting = widget.existing == null ? null : ref.read(channelsProvider).where((c) => c.id == widget.existing!.id).firstOrNull;
+
     Navigator.of(context).pop(
       _ChannelDialogResult(
         channel: ChannelConfig(
@@ -1222,6 +1415,10 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
           turnUsername: _turnUserController.text.trim(),
           turnCredential: _turnCredController.text,
           serverProfileId: profileId,
+          revision: latestExisting?.revision ?? 0,
+          keyVersion: latestExisting?.keyVersion ?? 0,
+          serverManaged: latestExisting?.serverManaged ?? false,
+          nameUpdatedAt: latestExisting?.nameUpdatedAt ?? 0,
           transport: _transport,
         ),
         newProfile: newProfile,
@@ -1230,11 +1427,49 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
     );
   }
 
+  Widget _buildExternalPanel() {
+    final link = _externalLoading ? null : _externalLink;
+    String? pendingCode = _localPendingInfo?.verificationCode;
+    final pendingProfile = link?.kind == ExternalChannelLinkKind.pendingApproval ? link?.profile : null;
+    if (pendingProfile != null) {
+      final cpState = ref.watch(controlPlaneProvider)[pendingProfile.id];
+      pendingCode = cpState?.pendingApproval?.verificationCode ?? pendingCode;
+      final fresh = ref.watch(serverProfilesProvider).where((p) => p.id == pendingProfile.id).firstOrNull;
+      if (fresh != null && fresh.isControlPlaneOwner) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || link == null) return;
+          setState(() {
+            _externalLink = ExternalChannelLink(
+              kind: ExternalChannelLinkKind.linkedOwner,
+              profile: fresh,
+              capability: link.capability,
+            );
+            _localPendingInfo = null;
+          });
+        });
+      }
+    }
+    return ExternalChannelLinkPanel(
+      channel: widget.existing!,
+      link: link,
+      pendingCode: pendingCode,
+      errorText: _externalError,
+      busy: _externalBusy,
+      onRequestOwner: _handleRequestOwner,
+      onSaveLegacy: _handleSaveLegacy,
+      onSubmitLegacyToken: _handleSubmitLegacyToken,
+      onRetry: () => _resolveExternal(force: true),
+      onViewProgress: link?.profile == null ? null : () => unawaited(openServerControlDetail(context, link!.profile!)),
+      onRetrySync: link?.profile == null ? null : () => _attachOwnerProfile(link!.profile!),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isNew = widget.existing == null;
     final selectedProfile = _selectedProfile;
-    final showFullServerFields = !_isMqtt && (!isNew ? !_isGuestTicket : selectedProfile == null);
+    final showFullServerFields =
+        !_isMqtt && !_isExternalFlow && (isNew ? selectedProfile == null : !(widget.existing?.serverToken.trim().startsWith('tkt_') ?? false));
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final colorScheme = theme.colorScheme;
@@ -1416,8 +1651,8 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
                         controller: _serverTokenController,
                         decoration: rmsendFieldDecoration(
                           context,
-                          '服务器访问令牌（可选）',
-                          helperText: '仅当服务端设置了 SERVER_ACCESS_TOKEN 时填写',
+                          externalServerTokenLabel,
+                          helperText: externalServerTokenHelp,
                         ),
                       ),
                       const SizedBox(height: 10),
@@ -1447,81 +1682,50 @@ class _ChannelEditDialogState extends State<_ChannelEditDialog> {
               ),
             ),
             const SizedBox(height: 12),
-          ] else if (_isEditingExternal || showFullServerFields) ...[
+          ] else if (_isExternalFlow) ...[
+            _buildExternalPanel(),
+            const SizedBox(height: 12),
+          ] else if (showFullServerFields) ...[
             RmsendSectionCard(
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_isEditingExternal) ...[
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.purple.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.purple.withValues(alpha: 0.25)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('外部导入频道 · 未保存到「我的服务器」', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                          const SizedBox(height: 4),
-                          Text(
-                            _isGuestTicket ? '当前使用受限的单频道访客票据，无法复用于其他频道。' : '如需在新建频道时复用此服务器，请验证安全密码后复原。',
-                            style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
-                          ),
-                          if (widget.onRestoreExternalServer != null) ...[
-                            const SizedBox(height: 6),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: EdgeInsets.zero),
-                              onPressed: _restoreExternal,
-                              icon: const Icon(Icons.lock_open_outlined, size: 16),
-                              label: const Text('输入安全密码复原为我的服务器'),
-                            ),
-                          ],
-                        ],
-                      ),
+                  TextField(
+                    controller: _serverController,
+                    keyboardType: TextInputType.url,
+                    decoration: rmsendFieldDecoration(context, '信令服务器 URL', hintText: 'wss://rmsend.example.com/v1/ws'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _serverTokenController,
+                    decoration: rmsendFieldDecoration(
+                      context,
+                      externalServerTokenLabel,
+                      helperText: externalServerTokenHelp,
                     ),
-                    if (showFullServerFields) const SizedBox(height: 12),
-                  ],
-                  if (showFullServerFields) ...[
-                    TextField(
-                      controller: _serverController,
-                      keyboardType: TextInputType.url,
-                      decoration: rmsendFieldDecoration(context, '信令服务器 URL', hintText: 'wss://rmsend.example.com/v1/ws'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _serverTokenController,
-                      decoration: rmsendFieldDecoration(
-                        context,
-                        '服务器访问令牌（可选）',
-                        helperText: '仅当服务端设置了 SERVER_ACCESS_TOKEN 时填写',
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _probing ? null : _testConnection,
+                        icon: _probing
+                            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.wifi_tethering, size: 17),
+                        label: Text(_probing ? '测试中...' : '测试连接'),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: _probing ? null : _testConnection,
-                          icon: _probing
-                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                              : const Icon(Icons.wifi_tethering, size: 17),
-                          label: Text(_probing ? '测试中...' : '测试连接'),
+                      if (_probeResult != null)
+                        RmsendStatusPill(
+                          label: _probeResult!.message,
+                          color: _probeResult!.ok ? Colors.green : colorScheme.error,
+                          icon: _probeResult!.ok ? Icons.check_circle_outline : Icons.error_outline,
                         ),
-                        if (_probeResult != null)
-                          RmsendStatusPill(
-                            label: _probeResult!.message,
-                            color: _probeResult!.ok ? Colors.green : colorScheme.error,
-                            icon: _probeResult!.ok ? Icons.check_circle_outline : Icons.error_outline,
-                          ),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ],
               ),
             ),

@@ -9,6 +9,7 @@ import 'package:localsend_app/provider/control_plane/control_plane_service.dart'
 import 'package:localsend_app/provider/server_profiles_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
+import 'package:localsend_app/widget/external_channel_link_panel.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/rmsend_ui.dart';
 import 'package:localsend_isolates/rust/api/webrtc.dart' as webrtc;
@@ -453,8 +454,8 @@ class _ServerProfileEditDialogState extends State<_ServerProfileEditDialog> {
                   obscureText: _obscureToken,
                   decoration: rmsendFieldDecoration(
                     context,
-                    '服务器安全密码 / 访问令牌（可选）',
-                    helperText: '对应服务端 SERVER_ACCESS_TOKEN；朋友分享将自动生成受限票据',
+                    externalServerTokenLabel,
+                    helperText: externalServerTokenHelp,
                     suffixIcon: IconButton(
                       onPressed: () => setState(() => _obscureToken = !_obscureToken),
                       icon: Icon(_obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined),

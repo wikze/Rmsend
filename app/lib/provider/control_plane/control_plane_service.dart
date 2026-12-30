@@ -881,6 +881,32 @@ class ControlPlaneService extends Notifier<Map<String, ServerControlState>> {
   }
 
   // ---------------------------------------------------------------------------
+  // External channel link -> server profile attachment
+  // ---------------------------------------------------------------------------
+
+  /// Single entry point that links an external (`serverProfileId == null`) channel
+  /// to a local [profile].
+  ///
+  /// It writes `serverProfileId` on the latest channel state and, for an active
+  /// owner profile, forces a full sync so the server snapshot adopts the channel
+  /// (keeping its local id / chat history). Pending applications are attached
+  /// without syncing: the existing approval poller performs the full sync once
+  /// an owner approves the request.
+  Future<SyncResultSummary> attachExternalChannel(String channelConfigId, ServerProfile profile) async {
+    final current = _ref.read(channelsProvider).where((c) => c.id == channelConfigId).firstOrNull;
+    if (current == null) {
+      return const SyncResultSummary(ok: false, message: '频道已不存在，无法关联服务器');
+    }
+    if (current.serverProfileId != profile.id) {
+      await _ref.redux(channelsProvider).dispatchAsync(UpdateChannelAction(current.copyWith(serverProfileId: profile.id)));
+    }
+    if (profile.isControlPlaneOwner) {
+      return syncFromServer(profile.id, forceFull: true);
+    }
+    return SyncResultSummary(ok: true, message: '已关联服务器，等待所有者批准', profile: profile);
+  }
+
+  // ---------------------------------------------------------------------------
   // Push subscription (`/rmsend/v1/owner-sub/ws`)
   // ---------------------------------------------------------------------------
 

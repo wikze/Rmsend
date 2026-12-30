@@ -88,14 +88,22 @@ SnapshotMergeResult mergeFullSnapshot({
 
   final normServerUrl = ChannelConfig.normalizeServerUrl(serverUrl);
   final managedLocalByChannelId = <String, ChannelConfig>{};
+  final importedManagedByChannelId = <String, ChannelConfig>{};
   final legacyByChannelId = <String, ChannelConfig>{};
   final others = <ChannelConfig>[];
   for (final ch in localChannels) {
     if (ch.serverManaged && ch.serverProfileId == profileId) {
       // Collapse accidental duplicates by preferring deterministic local id, otherwise first seen.
-      final prev = managedLocalByChannelId[ch.channelId];
-      if (prev == null) {
+      if (!managedLocalByChannelId.containsKey(ch.channelId)) {
         managedLocalByChannelId[ch.channelId] = ch;
+      }
+    } else if (isImportedServerManagedChannel(ch, normServerUrl)) {
+      // Channel imported from a control-plane share link: serverManaged is already
+      // true, but no local ServerProfile is linked yet. Adopt it in place by
+      // channelId (keeping ChannelConfig.id / chat history) instead of letting it
+      // fall into `others` and adding a duplicate managed row.
+      if (!importedManagedByChannelId.containsKey(ch.channelId)) {
+        importedManagedByChannelId[ch.channelId] = ch;
       }
     } else if (!ch.serverManaged &&
         ch.transport == 'ws' &&
@@ -120,11 +128,25 @@ SnapshotMergeResult mergeFullSnapshot({
     }
   }
 
+  // Imported server-managed channels that the registry did not list are local data:
+  // never drop them silently. They simply stay unattached until a matching remote
+  // channel shows up again.
+  final matchedImportedIds = <String>{};
+  for (final cid in remoteActive.keys) {
+    final imported = importedManagedByChannelId[cid];
+    if (imported != null) matchedImportedIds.add(imported.id);
+  }
+  for (final imported in importedManagedByChannelId.values) {
+    if (!matchedImportedIds.contains(imported.id)) {
+      others.add(imported);
+    }
+  }
+
   final resultManaged = <ChannelConfig>[];
   for (final entry in remoteActive.entries) {
     final cid = entry.key;
     if (deleted.contains(cid)) continue;
-    final existing = managedLocalByChannelId[cid] ?? legacyByChannelId[cid];
+    final existing = managedLocalByChannelId[cid] ?? importedManagedByChannelId[cid] ?? legacyByChannelId[cid];
     resultManaged.add(
       applyRemoteChannelToLocal(
         existing: existing,
@@ -175,6 +197,13 @@ SnapshotMergeResult mergeIncrementalEvents({
           (c) => c.serverManaged && c.serverProfileId == profileId && c.channelId == cid,
         );
         if (idx < 0) {
+          // Adopt an imported control-plane channel (serverManaged with no local
+          // profile yet) in place, keeping its local id for chat history.
+          idx = list.indexWhere(
+            (c) => c.channelId == cid && isImportedServerManagedChannel(c, normServerUrl),
+          );
+        }
+        if (idx < 0) {
           // Adopt matching legacy channel from this server in place (keep local id for chat history).
           idx = list.indexWhere(
             (c) =>
@@ -224,4 +253,14 @@ SnapshotMergeResult mergeIncrementalEvents({
   }
 
   return SnapshotMergeResult(channels: list, deletedChannelIds: deleted);
+}
+
+/// True for a channel imported from a control-plane share link: already marked
+/// [ChannelConfig.serverManaged], but still without a linked local server profile.
+/// Such channels belong to the current server and must be adopted by channelId.
+bool isImportedServerManagedChannel(ChannelConfig ch, String normalizedServerUrl) {
+  return ch.serverManaged &&
+      ch.serverProfileId == null &&
+      ch.transport == 'ws' &&
+      ChannelConfig.normalizeServerUrl(ch.serverUrl) == normalizedServerUrl;
 }
