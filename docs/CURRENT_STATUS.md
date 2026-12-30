@@ -10,7 +10,7 @@
 
 | 领域 | 截至整理时点的状态 |
 |---|---|
-| 产品 | Rmsend 2.0.4+74，基于 LocalSend v1.19.2，Windows + Android；局域网 HTTP/mTLS、WAN 加密传输、聊天、剪贴板、控制面 |
+| 产品 | Rmsend 2.0.5+74，基于 LocalSend v1.19.2，Windows + Android；局域网 HTTP/mTLS、WAN 加密传输、聊天、剪贴板、控制面 |
 | 局域网路径 | 保持不变；历史回归 500,000 B 保存哈希与源一致 |
 | WAN 数据面 | 已用 Nginx TLS 3443 + Let's Encrypt IP 证书 + 加密 relay；默认 ≤32 MiB 走「服务器直传」；已知真机 9/30 MiB 成功 |
 | 控制面 | M0–M4 源码完成并已部署；按 12-29 最后记录：手机已认领为 owner、PC 已批准、旧频道已迁移；服务端 38/38、单测 59/59、widget 13/13、真实 E2E 8/8 |
@@ -25,7 +25,7 @@
 
 | 层 | 位置 | 作用 |
 |---|---|---|
-| Flutter 客户端 | `app/` | UI、Refena 状态、持久化、平台通道；版本 2.0.4+74，Flutter 3.41.9 |
+| Flutter 客户端 | `app/` | UI、Refena 状态、持久化、平台通道；版本 2.0.5+74，Flutter 3.41.9 |
 | Isolate / FRB | `packages/localsend_isolates/` | Dart isolate 网络层、flutter_rust_bridge 2.12 绑定；Rust fd writer |
 | Rust 核心 | `packages/core/` | LAN HTTP v2 + mTLS、多播、WebRTC、信令、ChaCha20-Poly1305 |
 | 自建服务端 | `server/` | Axum 信令 + 加密二进制 relay + 控制面（SQLite） |

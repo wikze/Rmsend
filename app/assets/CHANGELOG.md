@@ -1,3 +1,12 @@
+## 2.0.5 (2026-12-30)
+
+外部频道链接的服务器档案与所有者引导优化：
+
+- feat(control-plane): 频道链接按 7 种状态引导：已是 owner 自动关联并全量同步；非 owner 的「申请成为所有者设备」→ 6 位验证码 → 已有 owner 批准；pending 只关联、待批准后同步。
+- feat(channels): legacy 可用 token 链接一键「保存为我的服务器」；仅真正需要时显示「服务器访问令牌（SERVER_ACCESS_TOKEN）」输入框并允许留空提交；`tkt_` 访客票据不再被当作服务器访问令牌。
+- fix(control-plane): 全量/增量合并按 channelId 接管 `serverManaged && serverProfileId == null` 的导入频道，保留本地 `ChannelConfig.id` 与聊天记录，避免重复频道。
+- chore(copy): 移除「输入安全密码复原为我的服务器」「外部导入频道 · 未保存到我的服务器」等旧外部频道文案；「安全密码」仅保留在加密配置导出/解密语境。
+
 ## 2.0.4 (2026-12-30)
 
 远程传输控制面、更新检查、WAN 传输体验与 Android 后台接收更新：
