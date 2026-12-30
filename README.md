@@ -1,7 +1,7 @@
 # Rmsend
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v2.0.3-teal.svg)](app/assets/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v2.0.4-teal.svg)](app/assets/CHANGELOG.md)
 [![Build](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml/badge.svg)](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml)
 [![Based on LocalSend](https://img.shields.io/badge/Based_on-LocalSend_v1.19.2-orange.svg)](https://github.com/localsend/localsend)
 
@@ -15,7 +15,7 @@
 
 > **文档入口**：当前功能状态与验证边界见 [docs/CURRENT_STATUS.md](docs/CURRENT_STATUS.md)，历史变更与归档见 [docs/HISTORY.md](docs/HISTORY.md)，服务端部署、环境变量与信任模型见 [server/README.md](server/README.md)。
 >
-> **版本与验证边界**：`app/pubspec.yaml` 当前为 `2.0.3+73`；本轮收口改动记入 `app/assets/CHANGELOG.md` 的「未发布」条目（未升版本号）。下文的「本轮新增」均指本次收口提交的改动，描述基于当前源码；**Android 真机端到端文件接收本轮尚未确认**，不代表已经完成真机验证。
+> **版本与验证边界**：`app/pubspec.yaml` 当前为 `2.0.4+74`；本次发布说明见 `app/assets/CHANGELOG.md` 的 `2.0.4` 条目。下文的「本轮新增」均指 v2.0.4 的改动，描述基于当前源码；**Android 真机端到端文件接收本轮尚未确认**，不代表已经完成真机验证。
 
 ---
 
@@ -91,8 +91,8 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `app/` | Flutter 客户端（`localsend_app`，版本 `2.0.3+73`）：UI、Refena 状态管理、平台通道与持久化 |
-| `app/assets/CHANGELOG.md` | 版本更新日志；本轮收口改动记在顶部「未发布」条目 |
+| `app/` | Flutter 客户端（`localsend_app`，版本 `2.0.4+74`）：UI、Refena 状态管理、平台通道与持久化 |
+| `app/assets/CHANGELOG.md` | 版本更新日志；最新 `2.0.4` 条目在顶部 |
 | `packages/localsend_isolates/` | Dart isolate 网络层与 `flutter_rust_bridge`（FRB）Rust 插件绑定 |
 | `packages/core/` | Rust 核心协议 crate（`localsend`）：HTTP v2、mTLS、组播、WebRTC、频道端到端加密 |
 | `server/` | 自建 WebSocket 信令服务（Axum `/v1/ws`），含多频道鉴权、控制面（`server/src/control/`）、服务器直传与内存离线队列 |

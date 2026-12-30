@@ -1,7 +1,7 @@
 # Rmsend
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../../LICENSE)
-[![Version](https://img.shields.io/badge/Version-v2.0.3-teal.svg)](../../app/assets/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v2.0.4-teal.svg)](../../app/assets/CHANGELOG.md)
 [![Build](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml/badge.svg)](https://github.com/wikze/Rmsend/actions/workflows/build_rmsend.yml)
 [![Based on LocalSend](https://img.shields.io/badge/Based_on-LocalSend_v1.19.2-orange.svg)](https://github.com/localsend/localsend)
 
@@ -15,7 +15,7 @@ It stays **100% LAN-interoperable with official LocalSend** (same port `53317`, 
 
 > **Documentation**: see [docs/CURRENT_STATUS.md](../../docs/CURRENT_STATUS.md) for current status and verification boundaries, [docs/HISTORY.md](../../docs/HISTORY.md) for history and archives, and [server/README.md](../../server/README.md) for server deployment, environment variables and the trust model.
 >
-> **Version & verification boundary**: `app/pubspec.yaml` is currently `2.0.3+73`; this round's changes are recorded in the **Unreleased** section at the top of `app/assets/CHANGELOG.md` (version number unchanged). "New in this round" below refers to this round's commit and is based on the current source. **On-device end-to-end file reception on Android has not been confirmed this round** and should not be treated as verified on real hardware.
+> **Version & verification boundary**: `app/pubspec.yaml` is currently `2.0.4+74`; the release notes are in the **2.0.4** section at the top of `app/assets/CHANGELOG.md`. "New in this round" below refers to the v2.0.4 changes and is based on the current source. **On-device end-to-end file reception on Android has not been confirmed this round** and should not be treated as verified on real hardware.
 
 ---
 
@@ -91,8 +91,8 @@ It stays **100% LAN-interoperable with official LocalSend** (same port `53317`, 
 
 | Path | Description |
 | --- | --- |
-| `app/` | Flutter client (`localsend_app`, version `2.0.3+73`): UI, Refena state, platform channels and persistence |
-| `app/assets/CHANGELOG.md` | Release changelog; this round's changes are at the top under **Unreleased** |
+| `app/` | Flutter client (`localsend_app`, version `2.0.4+74`): UI, Refena state, platform channels and persistence |
+| `app/assets/CHANGELOG.md` | Release changelog; the latest **2.0.4** entry is at the top |
 | `packages/localsend_isolates/` | Dart isolate network layer and `flutter_rust_bridge` (FRB) Rust plugin bindings |
 | `packages/core/` | Rust core protocol crate (`localsend`): HTTP v2, mTLS, multicast, WebRTC, channel E2E crypto |
 | `server/` | Self-hosted WebSocket signaling server (Axum `/v1/ws`), with multi-channel auth, control plane (`server/src/control/`), server direct relay and in-memory offline queue |

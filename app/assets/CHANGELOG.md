@@ -1,12 +1,14 @@
-## 未发布（2026-12-30）
+## 2.0.4 (2026-12-30)
 
-跨网控制面、WAN 传输体验与 Android 后台接收更新：
+远程传输控制面、更新检查、WAN 传输体验与 Android 后台接收更新：
 
 - feat(control-plane): 服务端设备身份与所有者批准/撤销、频道配置 revision 增量同步、单地址接入与旧频道迁移。
 - feat(wan): 服务器加密直传（默认阈值 32 MiB，可调）、统一 WAN 进度页/胶囊、实时速度 ETA、取消与打开下载文件夹。
 - feat(android): 可选后台接收（`connectedDevice` 前台服务、权限与省电引导、回前台重连、通知按钮）；通知小图标改为单色 quicktile 剪影。
 - fix(android): release 下后台接收通知文字随信令连接状态刷新。
 - fix(windows): 修复 Win+V 剪贴板历史选择旧条目无法粘贴。
+- feat(updater): 更新检查/下载支持 GitHub、国内镜像与自定义来源切换；GitHub API 403/429 时自动回退到 releases/latest 网页重定向，补齐 Gitee/GitCode 镜像与资产同步，并过滤 Gitee 自动生成的源码压缩包。
+- feat(channels): 频道改名跨设备实时同步，并在重连后重新对齐。
 
 ## 2.0.3 (2026-12-28)
 
