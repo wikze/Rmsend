@@ -7,9 +7,11 @@
 
 **简体中文** | [English](support/readme/README_EN.md)
 
-**Rmsend** 是基于开源项目 [**LocalSend**](https://github.com/localsend/localsend)（`v1.19.2`，Apache License 2.0）二次开发的 **LocalSend 跨网增强版**：一款面向 **Windows** 与 **Android** 的跨平台文件传输、即时聊天与剪贴板同步工具。
+**Rmsend** 是基于开源项目 [**LocalSend**](https://github.com/localsend/localsend)（`v1.19.2`，Apache License 2.0）二次开发的 **LocalSend 远程传输版**：一款面向 **Windows** 与 **Android** 的跨平台文件传输、即时聊天与剪贴板同步工具。
 
-在**100% 兼容原版 LocalSend 局域网直连协议**（可与官方客户端互传、独立包名共存安装）的基础上，Rmsend 补齐了跨网（外网）P2P 传输能力：**没有服务器也能用**（免服务器公共 MQTT + 推荐免费 **ExpressTURN** 免绑卡中继 + ≤ 2MB 加密托底），**有服务器更强大**（自建 Rust 信令 + `coturn`、服务器级设备身份与认领、所有者批准新设备、频道配置同步、单地址接入、服务器直传），并支持局域网信任设备与私人频道的 **剪贴板同步**（含 Android **Shizuku** 后台监听与下拉磁贴），以及 **Android 可选后台接收**（用户主动开启的 `connectedDevice` 前台服务）。
+**关键词**：LocalSend 远程传输版 · LocalSend 替代 / 增强版 · Windows 安卓文件传输 · 手机电脑互传 · 手机传电脑 · 电脑传手机 · 免费开源文件传输 · 局域网文件传输 · Wi-Fi 直传 · 远程文件传输 · 外网传输 · 大文件传输 · 免数据线传输 · P2P 文件传输 · WebRTC · TURN · 端到端加密 · 剪贴板同步
+
+在**100% 兼容原版 LocalSend 局域网直连协议**（可与官方客户端互传、独立包名共存安装）的基础上，Rmsend 补齐了远程文件传输能力（外网 P2P / 自建服务器）：**没有服务器也能用**（免服务器公共 MQTT + 推荐免费 **ExpressTURN** 免绑卡中继 + ≤ 2MB 加密托底），**有服务器更强大**（自建 Rust 信令 + `coturn`、服务器级设备身份与认领、所有者批准新设备、频道配置同步、单地址接入、服务器直传），并支持局域网信任设备与私人频道的 **剪贴板同步**（含 Android **Shizuku** 后台监听与下拉磁贴），以及 **Android 可选后台接收**（用户主动开启的 `connectedDevice` 前台服务）。
 
 > **文档入口**：当前功能状态与验证边界见 [docs/CURRENT_STATUS.md](docs/CURRENT_STATUS.md)，历史变更与归档见 [docs/HISTORY.md](docs/HISTORY.md)，服务端部署、环境变量与信任模型见 [server/README.md](server/README.md)。
 >
@@ -28,12 +30,12 @@
 | **服务器直传（本轮新增）** | 自建服务器（`ws` 频道）对不超过阈值（默认 **32MB**，可在「频道」页调整，设为 0 关闭）的外网文件优先走 **E2E 加密二进制直传**，无需打洞；超过阈值仍走 WebRTC P2P / TURN；P2P 失败时 ≤ 2MB 小文件走加密信令托底。 |
 | **WAN 传输进度与取消（本轮新增）** | 独立「WAN 传输」进度页 + 悬浮胶囊：实时速度、ETA、总/单文件进度、当前路由（服务器直传 / P2P 直连 / TURN 中继 / 加密信令托底）；提供取消发送/接收入口、后台运行与一键打开下载文件夹（各路径的取消能力与已知缺口见 [docs/CURRENT_STATUS.md](docs/CURRENT_STATUS.md)）；统一 CrossFile 读取，兼容 Android `content://` 并给出可读错误。 |
 | **Android 后台接收（本轮新增，需主动开启）** | 设置页「后台接收」可主动开启；使用 `flutter_foreground_task` 10.0.0 的 `connectedDevice` 前台服务 + 静音常驻通知，退到后台/锁屏时保持 WAN 信令连接。提供通知权限、忽略电池优化、HyperOS 自启动/省电策略/最近任务锁定引导与真实降级状态。**不会开机自启，不承诺后台自动接受**；划掉最近任务、强行停止或重启后不保证还能接收。真机端到端验收状态见 [docs/CURRENT_STATUS.md](docs/CURRENT_STATUS.md)。 |
-| **WebRTC P2P + TURN 兜底** | 跨网传输优先尝试 STUN 打洞直连，失败自动回落到免费 TURN（推荐 ExpressTURN）或自建 `coturn` 中继；收发双端接入前台保活通知；支持网络切换（Wi-Fi ↔ 5G）即时重连与**外网大文件提醒阈值**（默认 50MB，可设为 0 关闭）。 |
+| **WebRTC P2P + TURN 兜底** | 远程传输优先尝试 STUN 打洞直连，失败自动回落到免费 TURN（推荐 ExpressTURN）或自建 `coturn` 中继；收发双端接入前台保活通知；支持网络切换（Wi-Fi ↔ 5G）即时重连与**外网大文件提醒阈值**（默认 50MB，可设为 0 关闭）。 |
 | **局域网信任剪贴板 & 后台同步** | 支持不加入任何频道时在**已信任的局域网设备**间同步剪贴板（强制双向 mTLS 证书指纹校验，拒绝明文 HTTP，与私人频道共享 `messageId` 去重）；Android 新增下拉「推送剪贴板」磁贴、可选常驻快捷推送通知及可选 **Shizuku 后台自动监听**。 |
 | **服务器档案、防蹭网票据与一键导入** | 「频道」页与「设置」页内置「服务器管理」：一次配置可无限复用、实时「测试连接」、修改一键同步关联频道；分享给朋友默认仅签发**单频道受限访客票据**（`tkt_`），导出整台服务器支持安全密码加密（`rmsend://server?e=...`）；教程与 AI 提示词支持配置串一键导入。 |
 | **密码保护的多频道公网传输** | 支持同时配置多个自建服务器、免服务器公共频道或朋友分享的频道（`serverUrl + channelId + password`）；通过 `PBKDF2-HMAC-SHA256` + `HKDF-SHA256` 派生鉴权（通过 `X-Channel-Auth` / `Authorization: Bearer` 请求头传输，不暴露在 URL 日志中）与 `ChaCha20-Poly1305` 端到端加密密钥。 |
 | **按频道隔离的「聊天」页** | 每个公网频道拥有独立聊天室（含局域网会话），支持端到端加密短文本秒发免确认、按房间本地持久化与服务器内存级短时离线暂存、URL 高亮点击跳转、气泡一键复制与回形针直接发文件；桌面端支持 `Enter` 发送 / `Shift+Enter` 换行。 |
-| **隐私边界清晰的剪贴板同步** | 跨网剪贴板同步**仅在「私人频道」生效**，共享频道在代码层硬性禁止。**默认关闭持续 1.2 秒轮询**（零后台定时器），支持按需开关或开启可选 **Shizuku** 后台自动同步；移动端默认开启「打开 / 切回前台自动同步」（适配小米 / HyperOS），并附带防循环回写保护与 Android 通知栏一键「复制」按钮。 |
+| **隐私边界清晰的剪贴板同步** | 远程传输中的剪贴板同步**仅在「私人频道」生效**，共享频道在代码层硬性禁止。**默认关闭持续 1.2 秒轮询**（零后台定时器），支持按需开关或开启可选 **Shizuku** 后台自动同步；移动端默认开启「打开 / 切回前台自动同步」（适配小米 / HyperOS），并附带防循环回写保护与 Android 通知栏一键「复制」按钮。 |
 | **离线扫码导入与防误分享** | 支持 `rmsend://channel?d=...` 分享链接与二维码导入，导入重复频道时可选择覆盖更新或保留两份；分享时**默认剥离私人频道标记与 TURN 中继凭据**，防止误授权或中继流量被蹭。Android 端内置基于 **CameraX + ZXing Core** 的原生离线相机与相册扫码器，**无 Google 服务（GMS）依赖**。 |
 | **Android 通知与实时活动（本轮新增）** | Android 16+ Live Updates / HyperOS 超级岛显示传输进度，支持在传入文件通知上直接「接受 / 拒绝」；常驻通知文本随频道连接状态实时更新（release 构建同样生效）；所有通知小图标统一为单色 quicktile 剪影。 |
 | **应用内更新与部署向导** | 内置 GitHub Release 应用内更新检查（支持流式 **SHA-256** 完整性校验）；「频道」页与「设置」内置 **免费 TURN 指南（ExpressTURN / Cloudflare）**、自建服务器手动教程与**可定制的 AI 自动化部署提示词**。 |
@@ -46,7 +48,7 @@
 | --- | --- | --- | --- |
 | **应用标识 / 共存** | `org.localsend.localsend_app` | `org.rmsend.rmsend_app`（可共存） | `org.rmsend.rmsend_app`（可共存） |
 | **局域网传输（53317）** | v2 HTTP/HTTPS + 多播 | **100% 原版互通，零改动** | **100% 原版互通，零改动** |
-| **跨网 / 外网传输** | 无（实验性未启用） | 公共 MQTT over WSS（多节点切换，全帧 E2E 加密） | 自建 Axum Rust 信令（`X-Channel-Auth` 请求头鉴权） |
+| **远程传输 / 外网** | 无（实验性未启用） | 公共 MQTT over WSS（多节点切换，全帧 E2E 加密） | 自建 Axum Rust 信令（`X-Channel-Auth` 请求头鉴权） |
 | **NAT 穿透 / 中继** | — | STUN 直连 + **免费 TURN（推荐 ExpressTURN）** + ≤ 2MB 加密托底 | STUN 直连 + 自建 `coturn` / 免费 TURN + ≤ 2MB 加密托底 + 服务器直传（默认 ≤ 32MB） |
 | **服务端控制面** | — | 无需服务器 | 设备身份/认领、所有者批准、频道配置增量同步、设备撤销、入口地址同步 |
 | **Android 后台接收** | — | 用户主动开启的 `connectedDevice` 前台服务（需通知权限与电池优化引导） | 同左，配合自建服务器信令 |
@@ -63,7 +65,7 @@
 3. **服务端控制面与单地址接入（本轮新增）**：服务器级 Ed25519 设备身份（私钥仅存本机安全存储）；首台设备认领成为所有者，后续设备填写同一地址后获得 6 位验证码并等待所有者批准；服务器权威管理频道配置，客户端按 `revision` 增量同步、写冲突用 `If-Match` CAS；支持设备列表/撤销、入口地址同步与 `rmsend://server?d=...` 导入。单地址输入框同时识别裸地址、服务器导入串与单频道链接。
 4. **服务器直传、WAN 进度与取消（本轮新增）**：自建服务器对不超过直传阈值（默认 32MB，可调/可关）的外网文件走加密二进制直传；独立「WAN 传输」进度页与悬浮胶囊显示实时速度、ETA、文件进度和路由，提供取消发送/接收入口、后台运行与打开下载文件夹（取消路径的已知缺口见 [docs/CURRENT_STATUS.md](docs/CURRENT_STATUS.md)）；统一 CrossFile 读取以兼容 Android `content://` 文件；信令控制帧不再复用已失效的旧连接，回到前台/后台服务启动后 600ms 防抖重连未连接的频道。
 5. **Android 后台接收（本轮新增，需用户主动开启）**：设置页「后台接收」使用 `flutter_foreground_task` 10.0.0 的 `connectedDevice` 前台服务保持 WAN 信令连接，静音常驻通知显示已连接频道数并提供「打开 Rmsend / 关闭后台接收」按钮。设置页提供通知权限、忽略电池优化、HyperOS 自启动 / 省电策略 / 最近任务锁定引导，并明确显示「需要通知权限 / 已降级 / 后台接收中 / 启动失败」。**不会开机自启，不承诺后台自动接受**；划掉最近任务、强行停止或重启后不保证还能接收；重新打开 App 且开关仍开启、通知权限已授予时才会恢复；真机验收状态见 [docs/CURRENT_STATUS.md](docs/CURRENT_STATUS.md)。
-6. **WebRTC P2P + TURN 兜底**：跨网传输优先 STUN 打洞直连，失败自动回落免费 TURN（推荐 ExpressTURN）或自建 `coturn`；支持 Wi-Fi ↔ 5G 切网即时重连；外网大文件提醒阈值默认 50MB。
+6. **WebRTC P2P + TURN 兜底**：远程传输优先 STUN 打洞直连，失败自动回落免费 TURN（推荐 ExpressTURN）或自建 `coturn`；支持 Wi-Fi ↔ 5G 切网即时重连；外网大文件提醒阈值默认 50MB。
 7. **按频道隔离聊天室 & 隐私受控剪贴板**：每个频道独立房间（含兼容原版的局域网会话），非剪贴板聊天记录按房间上限本地持久化，服务端支持短时离线重放；URL 自动高亮并可点击在浏览器打开；剪贴板同步硬性限定仅私人频道生效、默认关闭持续轮询。
 8. **频道分享安全与界面优化**：Android 原生离线相机/相册二维码扫描（无 GMS 依赖）；重复导入可选择覆盖更新或保留两份；分享时默认剥离私人标记与 TURN 凭据；折叠式设置页搭配可在开关下方直接展开的高级设置；内置 GitHub Release 应用内更新（流式 SHA-256 校验）与 AI 自动化部署提示词生成器。
 9. **轻量化自建服务端**：Axum WebSocket 服务端按房间细粒度加锁、拆分离线队列重放防死锁、分离连接限流与消息限流，并提供 `server/install.sh` 一键部署（Nginx TLS + Let's Encrypt + systemd + 控制面）与 Docker / GHCR 部署方式。
@@ -188,10 +190,10 @@ A0:92:5E:13:15:B6:2C:87:AF:27:DA:24:BD:F1:5B:33:D9:55:FC:A4:13:40:08:F1:6D:C0:4A
 
 ---
 
-## 致谢与开源协议
+## 开源协议与致谢
 
-- **Rmsend** 基于 [**LocalSend**](https://github.com/localsend/localsend)（© Tien Nam Do 及全体 LocalSend 贡献者）进行二次开发。
-- 原项目与本项目均遵循 [**Apache License 2.0**](LICENSE) 开源协议发布。
+- **Rmsend** 是独立项目，与 LocalSend 官方无隶属关系；它基于 [**LocalSend**](https://github.com/localsend/localsend)（© Tien Nam Do 及全体 LocalSend 贡献者）进行二次开发，并保留上游的版权与许可声明。
+- **Rmsend** 的修改与新增代码同样以 [**Apache License 2.0**](LICENSE) 发布；© 2026 Rmsend contributors。
 - 本项目使用或参考了 `flutter_rust_bridge`、`webrtc`、`axum`、`coturn`、AndroidX `CameraX` 与 `ZXing Core` 等优秀的开源组件。
 
 > 安全提示：请勿将自建服务器的 SSH 密码、TURN 凭据、访问令牌或个人隐私信息提交至公开代码仓库。

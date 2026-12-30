@@ -7,7 +7,9 @@
 
 [简体中文](../../README.md) | **English**
 
-**Rmsend** is a cross-network enhanced fork of [**LocalSend**](https://github.com/localsend/localsend) (`v1.19.2`, Apache License 2.0) — a **Windows ↔ Android** file transfer, instant chat and clipboard sync tool.
+**Rmsend** is a **remote-transfer fork** of [**LocalSend**](https://github.com/localsend/localsend) (`v1.19.2`, Apache License 2.0) — a **Windows ↔ Android** file transfer, instant chat and clipboard sync tool supporting LAN direct transfer, remote file transfer, large-file transfer, cable-free sharing and end-to-end encryption.
+
+**Keywords**: LocalSend remote transfer edition · LocalSend alternative · Windows Android file transfer · phone to PC file transfer · PC to phone file transfer · free open-source file transfer · LAN file transfer · Wi-Fi file sharing · remote file transfer · WAN transfer · large file transfer · cable-free transfer · P2P file transfer · WebRTC · TURN · end-to-end encryption · clipboard sync
 
 It stays **100% LAN-interoperable with official LocalSend** (same port `53317`, multicast addresses `224.0.0.167` / `ff12::fd3a:e420`, and v2 HTTP mTLS; installs side-by-side as `org.rmsend.rmsend_app` / `rmsend_app.exe`) and adds WAN P2P transfer: **no server needed** (public MQTT over WSS + free **ExpressTURN** relay + ≤ 2 MB encrypted signaling fallback), **more powerful with your own server** (self-hosted Rust signaling + `coturn`, server-level device identity & claim, owner approval for new devices, channel config sync, single-address onboarding, server direct relay), plus **clipboard sync** for trusted LAN devices and personal channels (including Android **Shizuku** background monitoring and a Quick Settings tile), and **optional Android background receive** (an opt-in `connectedDevice` foreground service).
 
@@ -33,7 +35,7 @@ It stays **100% LAN-interoperable with official LocalSend** (same port `53317`, 
 | **Server Profiles, Guest Tickets & One-Tap Import** | Server management lives in both Channels and Settings: reusable profiles, live connection tests, and one-step sync of edits to linked channels. Sharing with friends defaults to **single-channel scoped guest tickets** (`tkt_`); full-server export is password-encrypted (`rmsend://server?e=...`); guides and AI prompts support one-tap config-string import. |
 | **Password-Protected Multi-Channel WAN** | Configure multiple self-hosted servers, zero-server public channels or friend-shared channels (`serverUrl + channelId + password`) at once. `PBKDF2-HMAC-SHA256` + `HKDF-SHA256` derive auth tokens (sent via `X-Channel-Auth` / `Authorization: Bearer` headers, never in URL logs) and `ChaCha20-Poly1305` E2E keys. |
 | **Per-Channel Chat Tab** | Each public channel has its own room (plus a LAN room compatible with LocalSend `.txt` messages): instant E2E text, per-room local persistence, short-lived in-memory server replay, clickable URLs, one-tap copy, and inline file attachments. Desktop supports `Enter` to send / `Shift+Enter` for a newline. |
-| **Privacy-Bounded Clipboard Sync** | Cross-network clipboard sync is **hard-restricted to personal channels** (blocked on shared channels in code). Continuous 1.2 s polling is **OFF by default** (zero idle timer); optional **Shizuku** background sync. Mobile defaults to one-shot sync on app open / foreground return (Xiaomi/HyperOS friendly), with anti-loop protection and an Android notification Copy button. |
+| **Privacy-Bounded Clipboard Sync** | Clipboard sync during remote transfers is **hard-restricted to personal channels** (blocked on shared channels in code). Continuous 1.2 s polling is **OFF by default** (zero idle timer); optional **Shizuku** background sync. Mobile defaults to one-shot sync on app open / foreground return (Xiaomi/HyperOS friendly), with anti-loop protection and an Android notification Copy button. |
 | **Offline QR Import & Safe Sharing** | Import via `rmsend://channel?d=...` links and QR codes; duplicate imports can overwrite or keep both. Sharing strips personal-channel flags and TURN relay credentials by default. Android has a native offline camera & gallery scanner built on **CameraX + ZXing Core** with **no Google Mobile Services dependency**. |
 | **Android Notifications & Live Updates (new)** | Android 16+ Live Updates / HyperOS Super Island show transfer progress and offer direct **Accept / Decline** actions on incoming-file notifications. The persistent notification text updates live with channel connection state (also in release builds); all notification small icons use a monochrome quicktile silhouette. |
 | **In-App Updater & Deployment Guides** | GitHub Release update check with streaming **SHA-256** verification; built-in **Free TURN guide (ExpressTURN / Cloudflare)**, manual self-hosting guide and a customizable **AI deployment prompt**. |
@@ -46,7 +48,7 @@ It stays **100% LAN-interoperable with official LocalSend** (same port `53317`, 
 | --- | --- | --- | --- |
 | **App ID / Coexistence** | `org.localsend.localsend_app` | `org.rmsend.rmsend_app` (side-by-side) | `org.rmsend.rmsend_app` (side-by-side) |
 | **LAN Transfer (`53317`)** | v2 HTTP/HTTPS + multicast | **100% compatible, untouched** | **100% compatible, untouched** |
-| **WAN / Cross-Network** | None (experimental, disabled) | Public MQTT-over-WSS failover (full-frame E2E encrypted) | Self-hosted Axum Rust signaling (`X-Channel-Auth` headers) |
+| **Remote Transfer / WAN** | None (experimental, disabled) | Public MQTT-over-WSS failover (full-frame E2E encrypted) | Self-hosted Axum Rust signaling (`X-Channel-Auth` headers) |
 | **NAT Traversal / Relay** | — | STUN + **Free TURN (ExpressTURN recommended)** + ≤ 2 MB encrypted fallback | STUN + self-hosted `coturn` / Free TURN + ≤ 2 MB encrypted fallback + server direct relay (default ≤ 32 MB) |
 | **Server Control Plane** | — | No server needed | Device identity / claim, owner approval, incremental channel config sync, device revocation, entry URL sync |
 | **Android Background Receive** | — | Opt-in `connectedDevice` foreground service (notification permission & battery-optimization guidance) | Same, using self-hosted server signaling |
@@ -188,10 +190,10 @@ A0:92:5E:13:15:B6:2C:87:AF:27:DA:24:BD:F1:5B:33:D9:55:FC:A4:13:40:08:F1:6D:C0:4A
 
 ---
 
-## Attribution & License
+## License & Attribution
 
-- **Rmsend** is derived from [**LocalSend**](https://github.com/localsend/localsend) (© Tien Nam Do and LocalSend contributors).
-- Both projects are released under the [**Apache License 2.0**](../../LICENSE).
+- **Rmsend** is an independent project, not affiliated with the official LocalSend project. It is derived from [**LocalSend**](https://github.com/localsend/localsend) (© Tien Nam Do and LocalSend contributors), retaining the upstream copyright and license notices.
+- Rmsend's modifications and additions are also released under the [**Apache License 2.0**](../../LICENSE); © 2026 Rmsend contributors.
 - This project uses or references open-source components including `flutter_rust_bridge`, `webrtc`, `axum`, `coturn`, AndroidX `CameraX` and `ZXing Core`.
 
 > Security note: never commit SSH passwords, TURN credentials, access tokens or personal private information to a public repository.
